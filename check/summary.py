@@ -6,13 +6,13 @@ import argparse
 from itertools import zip_longest
 import json
 import os
-import html
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 import recording_lock
+from run_display import difference_window, facts_table
 from store import LocalStore, canonical
 from limits import compare_known
 from viewpack import convert
@@ -187,6 +187,10 @@ def generate(args):
                 if not runs:
                     raise ValueError('no captured program for limit-only result')
                 pack=convert(runs,title=name)
+                if a and b:
+                    window = difference_window(item, pack[0]['hz'], pack[0]['end'])
+                    if window is not None:
+                        pack[0]['bookmarks'] = [['First difference', *window]]
                 if args.lod:
                     pack=build_index(pack,store)
                 item['pack']=store.put(canonical(pack))
@@ -208,16 +212,9 @@ def generate(args):
 
 
 def local_markdown(value):
-    def cell(text):
-        return html.escape(str(text)).replace('|', '&#124;').replace('`', '&#96;').replace('\n', ' ').replace('\r', ' ').replace('[', '&#91;').replace(']', '&#93;')
     totals = value['totals']
-    result = f"Motion results: {totals['programs']} programs, {totals['changed']} changed, {totals['failed']} failed.\n\n"
-    result += '| Program | Status | First differing record | Failure |\n|---|---|---|---|\n'
-    for p in value['programs']:
-        if p['status'] != 'unchanged':
-            record = (p.get('first_difference') or {}).get('record', '')
-            result += '| ' + ' | '.join(cell(x) for x in (p['program'], p['status'], record, p.get('failure', {}).get('reason', ''))) + ' |\n'
-    return result
+    return (f"Motion results: {totals['programs']} programs, {totals['changed']} changed, {totals['failed']} failed.\n\n"
+            + facts_table(value))
 
 
 def main():

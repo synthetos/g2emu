@@ -15,6 +15,7 @@ from urllib.error import HTTPError, URLError
 
 from store import LocalStore, canonical, valid_hash
 from viewpack_lod import object_keys
+from run_display import difference_window, facts_table
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -51,15 +52,16 @@ def links(summary, run_id, address):
         if p['status'] == 'unchanged':
             continue
         url = root + '&program=' + quote(p['program'], safe='')
-        diff = p.get('first_difference')
-        if diff and type(diff.get('tick')) is int:
-            tick = diff['tick']
-            url += f'&t={max(0, tick/hz-.05):.9f}-{(tick/hz+.05):.9f}'
+        window = difference_window(p, hz)
+        if window is not None:
+            url += f'&t={window[0]/hz:.9f}-{window[1]/hz:.9f}'
         result.append((p['program'], url))
     return result
 
 
-def markdown(items):
+def markdown(items, summary=None):
+    if summary is not None:
+        return f"[Open run]({items[0][1]})\n\n" + facts_table(summary, dict(items[1:]))
     def escape(value):
         return str(value).replace('\\', '\\\\').replace('|', '\\|').replace('[', '\\[').replace(']', '\\]').replace('<', '&lt;').replace('>', '&gt;').replace('\r', ' ').replace('\n', ' ')
     return '| Result | Viewer |\n|---|---|\n' + ''.join(f'| {escape(label)} | [open]({url}) |\n' for label, url in items)
@@ -127,7 +129,7 @@ def main():
         return
     value = json.loads(args.summary.read_text())
     result = publish(value, LocalStore(args.store), args.service, token, args.run_id)
-    table = markdown(result)
+    table = markdown(result, value)
     print(table, end='')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:

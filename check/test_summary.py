@@ -28,6 +28,8 @@ class SummaryTests(unittest.TestCase):
             self.assertEqual(p['status'],'changed');self.assertEqual(p['first_difference']['record'],2)
             self.assertEqual(result['pull_request']['title'],'<img>');self.assertEqual(len(result['pull_request']['body']),4000)
             self.assertIsNotNone(p['pack'])
+            index=json.loads(LocalStore(args.store).get(p['pack']))
+            self.assertEqual(index['meta']['bookmarks'], [['First difference',0,21]])
             saved=(root/'known.json').read_bytes()
             (root/'report.json').write_bytes(saved)
             args.report=root/'report.json'
@@ -52,7 +54,7 @@ class SummaryTests(unittest.TestCase):
             summary.violations(dict(version=1,violations=[dict(program='../outside')]))
 
     def test_local_table_treats_text_as_data(self):
-        value=dict(totals=dict(programs=1,changed=1,failed=1),programs=[dict(
+        value=dict(profile=dict(dda_hz=100000),totals=dict(programs=1,changed=1,failed=1),programs=[dict(
             program='<img>|[link]',status='failed',failure=dict(reason='bad\nnext'))])
         table=summary.local_markdown(value)
         self.assertNotIn('<img>',table)

@@ -118,3 +118,11 @@ permission solely in a separate publisher job, checks out pinned trusted tools t
 and treats the regression artifact as data. Forks get the local job summary only. The
 service address and audience are repository variables configured by the owner later.
 No production service was contacted during development.
+
+Paired packs with a known first-difference tick include the bookmark
+`["First difference", from_tick, to_tick]` in meta. It spans 100ms on either side,
+clamped to `[0, max(before end, after end)]`; published per-program time links use
+exactly that window in seconds. Unknown ticks produce neither a bookmark nor a time
+parameter. Local and published Markdown tables show segment counts and end times
+before/after (seconds to three decimals), final-step equality, and added/removed
+violation counts. Missing sides are shown as an em dash, not an inferred zero.
