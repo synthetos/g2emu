@@ -13,6 +13,7 @@ import sys
 
 import recording_lock
 from run_display import difference_window, facts_table
+from preview import make_image
 from store import LocalStore, canonical
 from limits import compare_known
 from viewpack import convert
@@ -132,7 +133,7 @@ def generate(args):
         a=before.get(name); b=None
         more=[v for v in added if v['program']==name];less=[v for v in removed if v['program']==name]
         item=dict(program=name,status='unchanged',before=a,after=None,first_difference=None,
-                  violations_added=more,violations_removed=less,pack=None)
+                  violations_added=more,violations_removed=less,pack=None,image=None)
         def failure(stage,reason,code=1):
             item['status']='failed'
             reason = reason.strerror if isinstance(reason, OSError) else str(reason)
@@ -191,6 +192,7 @@ def generate(args):
                     window = difference_window(item, pack[0]['hz'], pack[0]['end'])
                     if window is not None:
                         pack[0]['bookmarks'] = [['First difference', *window]]
+                item['image'] = store.put(make_image(pack,item,store))
                 if args.lod:
                     pack=build_index(pack,store)
                 item['pack']=store.put(canonical(pack))

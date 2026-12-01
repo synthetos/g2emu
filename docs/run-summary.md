@@ -126,3 +126,70 @@ exactly that window in seconds. Unknown ticks produce neither a bookmark nor a t
 parameter. Local and published Markdown tables show segment counts and end times
 before/after (seconds to three decimals), final-step equality, and added/removed
 violation counts. Missing sides are shown as an em dash, not an inferred zero.
+
+## Static previews and the PR comment
+
+`summary.py` now adds `image` when a pack is available. `preview.py` draws SVG from
+numeric pulse intervals and block extents only: speed is `60 * hz / (steps_per_unit *
+interval)` in mm/min or deg/min. Curves retain min/max samples per display column,
+with a global sampling budget and a hard 60,000-byte limit. The same first-difference
+window is used; when no difference tick exists, the first 200ms is shown. Missing
+packs have no image. Program names must match the corpus path pattern; reply and PR
+text are never drawn. The fixed white canvas, teal before and purple after curves
+remain legible on either page theme. Multiple motors of one unit share that unit's
+panel; this is an interval-speed preview, not a vector feed-rate reconstruction.
+
+The publisher verifies SVG against an element/attribute allowlist before uploading
+its deterministic gzip bytes with `Content-Type: image/svg+xml`. Images precede the
+summary. The service supplies the embedding URL `/i/sha256/<hash>.svg` and its CSP.
+
+```sh
+GH_TOKEN=... GITHUB_REPOSITORY=owner/repo G2VIEW_PR_NUMBER=123 \
+  python3 sim/tools/check/comment.py --summary sim/build/run-summary.json \
+    --service https://viewer.example --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+```
+
+The token and repository are environment inputs; the PR number must also come from
+a trusted event/API association. The summary must agree with them. The first line
+is `<!-- g2emu-motion-summary -->`, then the facts table and up to twelve linked
+pictures; remaining results are plain links. Only the marked github-actions[bot]
+comment is updated; another author's copied marker is ignored. Pagination is bounded,
+redirects refused. With no service or token it prints the body and succeeds without
+writing. `--api` permits loopback for tests; normal use defaults to GitHub's API.
+
+## Optional fork follow-up: review before enabling
+
+`proposed-fork-preview.patch` applies **after** `proposed-sim-summary.patch`. It adds
+only a data-artifact upload to fork runs and a base-repository `workflow_run` follow-up.
+It is disabled unless the owner sets `G2VIEW_FORK_PREVIEWS_ENABLED=true`. It always
+checks out pinned tools from g2emu, never the fork revision, and never sources or
+executes artifact files. The trusted event chooses the source run and artifact; the
+trusted PR API response checks repository, PR association, current head and merge
+commit. Ambiguous associations and stale/closed PRs fail closed. Every object is
+hash-verified with file count/size limits, symlinks rejected, and SVG checked before
+publication. The source run ID/attempt names the result, while the Worker stamps the
+base publishing workflow's actual identity. `trusted-pr.json` is fetched outside the
+artifact directory. Verification must succeed before publication or commenting.
+
+Risks requiring the owner's and service author's review:
+
+- **A fork chooses its own measurements.** Matching SHA-256 proves bytes, not firmware
+  correctness. The Worker must classify this allowlisted follow-up as **preview**, even
+  though its OIDC identity is on the default branch. Do not enable the workflow until
+  that policy exists. Its `verified` identity attests the publisher, not the fork's code.
+  The source run is linked by its ID; claims inside the summary remain untrusted.
+- The privileged job has comment and OIDC permissions. Pinned trusted code and data-only
+  parsing prevent executing a fork, but parser vulnerabilities and resource exhaustion
+  remain attack surfaces. Byte/object limits and the ten-minute cap bound exposure;
+  artifact download itself happens before unpacked-byte verification.
+- Hash and SVG validation cannot prevent a fork drawing misleading numeric curves.
+  The viewer/comment must identify preview provenance rather than imply a trusted test.
+- Comment writers use a shared per-PR concurrency group to serialize creation/update.
+  The current-head check rejects stale fork commits, but re-runs of the same head can
+  still finish out of order; GitHub does not promise queue ordering. An older measurement
+  of the same head may therefore be the last comment. Manual writers outside this
+  workflow do not participate in its concurrency group.
+- Fork workflow-run events can omit PR associations. These are rejected rather than
+  guessed by branch name. Default-branch installation, source workflow identity and
+  service audience still require a hosted rehearsal by the owner. No deployment or
+  privileged hosted rehearsal was performed here.

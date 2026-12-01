@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 from store import LocalStore, canonical, valid_hash
 from viewpack_lod import object_keys
 from run_display import difference_window, facts_table
+from preview import validate_image
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,11 +107,16 @@ def publish(summary, store, address, token, run_id):
         keys.append(key)
     for key in roots:
         visit(key)
+    images = sorted({valid_hash(p['image']) for p in summary['programs'] if p.get('image')})
+    for key in images:
+        validate_image(store.get(key))
     # Validate every local object before performing any network writes.
     for key in keys:
         store.get(key)
     for key in keys:
         put('/o/sha256/'+key, gzip.compress(store.get(key), compresslevel=9, mtime=0), 'application/gzip')
+    for key in images:
+        put('/o/sha256/'+key, gzip.compress(store.get(key), compresslevel=9, mtime=0), 'image/svg+xml')
     put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
 

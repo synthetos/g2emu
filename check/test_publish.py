@@ -10,15 +10,18 @@ import unittest
 
 import publish
 from store import LocalStore, digest, canonical
+from preview import render
 
 
 class PublishTests(unittest.TestCase):
     def test_local_server_order_hashes_and_links(self):
         received = []
+        types = []
         class Handler(BaseHTTPRequestHandler):
             def do_PUT(self):
                 body = self.rfile.read(int(self.headers['Content-Length']))
                 received.append((self.path, body, self.headers.get('Authorization')))
+                types.append(self.headers.get('Content-Type'))
                 self.send_response(201); self.end_headers()
             def log_message(self, *args):
                 pass
@@ -29,12 +32,15 @@ class PublishTests(unittest.TestCase):
                 leaf = store.put(b'[]\n')
                 key = store.put(canonical(dict(kind='viewpack-index', schema=1,
                     overview=[dict(sha256=leaf)], detail=[], lanes=[])))
+                image = store.put(render([dict(hz=100000,end=100,runs=['after'])], 'one', [0,100]))
                 summary = dict(schema=1, repository='owner/repo', profile=dict(dda_hz=100000), programs=[
-                    dict(program='feature/a | [x]', status='changed', pack=key, first_difference=dict(record=1,tick=1000))])
+                    dict(program='feature/a | [x]', status='changed', pack=key, image=image, first_difference=dict(record=1,tick=1000))])
                 result = publish.publish(summary, store, f'http://127.0.0.1:{server.server_port}', 'test-token', '42-2')
-                self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+leaf, '/o/sha256/'+key, '/runs/owner/repo/42-2'])
+                self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+leaf, '/o/sha256/'+key, '/o/sha256/'+image, '/runs/owner/repo/42-2'])
                 self.assertEqual(digest(gzip.decompress(received[0][1])), leaf)
-                self.assertEqual(json.loads(received[2][1]), summary)
+                self.assertEqual(json.loads(received[3][1]), summary)
+                self.assertIn(b'<svg',gzip.decompress(received[2][1]))
+                self.assertEqual(types[2], 'image/svg+xml')
                 self.assertTrue(all(t=='Bearer test-token' for _,_,t in received))
                 self.assertIn('program=feature%2Fa%20%7C%20%5Bx%5D',result[1][1])
                 self.assertIn('\\|', publish.markdown(result))
