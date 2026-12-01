@@ -87,7 +87,9 @@ def publish(summary, store, address, token, run_id):
         raise ValueError('invalid identity token')
     opener = build_opener(NoRedirect())
     def put(path, body, content_type):
+        # A client name of our own: the service's front end refuses the library's default one.
         request = Request(base+path, data=body, method='PUT', headers={
+            'User-Agent': 'g2emu-publish/1',
             'Authorization': 'Bearer '+token, 'Content-Type': content_type})
         try:
             with opener.open(request, timeout=60) as response:

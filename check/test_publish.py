@@ -22,7 +22,9 @@ class PublishTests(unittest.TestCase):
                 body = self.rfile.read(int(self.headers['Content-Length']))
                 received.append((self.path, body, self.headers.get('Authorization')))
                 types.append(self.headers.get('Content-Type'))
-                self.send_response(201); self.end_headers()
+                # The real service's front end refuses the HTTP library's default client name.
+                agent = self.headers.get('User-Agent', '')
+                self.send_response(403 if not agent or agent.startswith('Python-urllib') else 201); self.end_headers()
             def log_message(self, *args):
                 pass
         with tempfile.TemporaryDirectory() as d, HTTPServer(('127.0.0.1', 0), Handler) as server:
