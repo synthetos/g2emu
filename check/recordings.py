@@ -112,7 +112,8 @@ def run_corpus(programs, output, binary=BINARY, jobs=4):
 
 def compare_file(reference, actual):
     """Byte-exact decompressed lines, streamed; report the first difference without a giant diff."""
-    with gzip.open(reference, "rb") as expected, actual.open("rb") as observed:
+    opener = gzip.open if reference.suffix == ".gz" else open
+    with opener(reference, "rb") as expected, actual.open("rb") as observed:
         for ordinal, (want, got) in enumerate(zip_longest(expected, observed)):
             if want != got:
                 return f"record {ordinal}: expected {str(want)[:240]}; actual {str(got)[:240]}"

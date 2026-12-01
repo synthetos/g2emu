@@ -24,6 +24,15 @@ class RecordingChecks(unittest.TestCase):
             actual.write_bytes(actual.read_bytes() + b'{"t":"end"}\n')
             self.assertIn("record 1", recordings.compare_file(expected, actual))
 
+    def test_plain_reference_comparison_is_byte_exact(self):
+        with tempfile.TemporaryDirectory() as directory:
+            expected, actual = Path(directory)/'expected.jsonl', Path(directory)/'actual.jsonl'
+            expected.write_bytes(b'{"t":"end","k":1}\n')
+            actual.write_bytes(expected.read_bytes())
+            self.assertIsNone(recordings.compare_file(expected, actual))
+            actual.write_bytes(b'{"t":"end","k":2}\n')
+            self.assertIn('record 0', recordings.compare_file(expected, actual))
+
     def test_missing_or_extra_capture_cannot_pass(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
