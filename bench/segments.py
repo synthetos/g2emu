@@ -1,25 +1,43 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
-"""Per-axis pulse runs in time order with entry and exit speed. usage: segments.py <dir> [steps_per_mm] [X=10:8,Y=9:7,Z=11:6]
-The map gives, per axis, the step channel and the direction channel; direction low is taken as positive."""
-import csv, sys
-d = sys.argv[1]; spm = float(sys.argv[2]) if len(sys.argv) > 2 else 1280.0
-AX = {k: tuple(int(c) for c in v.split(":")) for k, v in (item.split("=") for item in (sys.argv[3] if len(sys.argv) > 3 else "X=10:8,Y=9:7,Z=11:6").split(","))}
-rows = csv.reader(open(d + "/digital.csv")); next(rows)
-prev = None; p = []
-for r in rows:
-    v = r[1:]
-    if prev:
-        for a, (s, dr) in AX.items():
-            if prev[s] == "0" and v[s] == "1": p.append((float(r[0]), a, "+" if v[dr] == "0" else "-"))
-    prev = v
-runs = []
-for t, a, sg in p:
-    if runs and runs[-1][0] == a + sg: runs[-1][1].append(t)
-    else: runs.append((a + sg, [t]))
-def spd(ts): return 60.0 / ((ts[-1] - ts[0]) / (len(ts) - 1) * spm) if len(ts) > 1 else float("nan")
-print("total pulses", len(p), "duration %.6f s" % (p[-1][0] - p[0][0]))
-for name, ts in runs:
-    k = min(6, len(ts))
-    print("%s  %6d pulses  t=%.6f..%.6f  entry %.1f mm/min  exit %.1f mm/min  peak %.1f" % (name, len(ts), ts[0], ts[-1], spd(ts[:k]), spd(ts[-k:]), max(spd(ts[i:i + k]) for i in range(0, max(1, len(ts) - k), max(1, k // 2)))))
+"""Per-motor direction runs; use --gap to split pauses. Low direction is positive."""
+import argparse
+from pathlib import Path
+from common import DEFAULT_MAP, motor_map, positive, pulses
+
+
+def runs(events, gap=None):
+    current, result = {}, []
+    for t, motor, direction in events:
+        old = current.get(motor)
+        if old is None or old[1] != direction or (gap is not None and t-old[2][-1] > gap):
+            old = (motor, direction, [])
+            current[motor] = old; result.append(old)
+        old[2].append(t)
+    return sorted(result, key=lambda row: (row[2][0], row[0]))
+
+
+def speed(times, scale):
+    return None if len(times)<2 else 60*(len(times)-1)/((times[-1]-times[0])*scale)
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('directory',type=Path); p.add_argument('steps_per_mm',type=positive,nargs='?',default=1280.)
+    p.add_argument('map',type=motor_map,nargs='?',default=DEFAULT_MAP)
+    p.add_argument('--gap',type=positive,help='split same-direction runs after this many seconds without a pulse')
+    a=p.parse_args()
+    try: result=runs(pulses(a.directory/'digital.csv',a.map),a.gap)
+    except (OSError,ValueError) as e: p.error(str(e))
+    print('total pulses',sum(len(r[2]) for r in result),'runs',len(result))
+    for motor,direction,times in result:
+        k=min(6,len(times))
+        values=[speed(times[i:i+k],a.steps_per_mm) for i in range(max(1,len(times)-k+1))]
+        peak=max((v for v in values if v is not None),default=None)
+        print(a.map[motor][0]+('-' if direction else '+'),len(times),'pulses',
+              f't={times[0]:.6f}..{times[-1]:.6f}', 'entry',speed(times[:k],a.steps_per_mm),
+              'exit',speed(times[-k:],a.steps_per_mm),'peak',peak,'mm/min')
+
+
+if __name__ == '__main__': main()

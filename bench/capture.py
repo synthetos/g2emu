@@ -1,97 +1,145 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
-"""Send lines to a g2core-family controller over its serial port while a Saleae Logic analyser records.
+"""Capture controller activity. No serial command is sent before capture startup succeeds.
 
-usage: capture.py <out_dir> <seconds> <setup;lines> <program;lines>
-           [--serial PATH] [--saleae-port N] [--device ID] [--rate HZ] [--threshold V] [--channels N]
-
-The run directory is created once and never overwritten. It receives:
-  digital.csv   every edge on every channel (Saleae raw export)
-  capture.sal   the Saleae capture
-  run.json      the setup and program lines, every reply with its host time, the machine position before
-                and after, the firmware build string, and the capture settings
-Setup lines are sent one at a time before the capture starts. Program lines are sent one second into the
-capture; "|" inside a program entry joins lines into one write, so they reach the planner together.
-The Saleae application must be running with its automation server enabled (Logic 2, --automation).
+SECONDS is the total capture duration, including setup, the one-second pause after setup,
+program sending and final queries. Each reply chunk is timestamped when read by the host.
+A | joins program lines into one write. Output directories are never reused.
 """
-import argparse, glob, json, os, select, sys, termios, threading, time
+import argparse
+from contextlib import contextmanager
+import glob
+import json
+import os
+from pathlib import Path
+import select
+import termios
+import time
+from common import positive
 
-from saleae import automation
+
+class Serial:
+    def __init__(self, path): self.path=path; self.fd=None
+    def __enter__(self):
+        self.fd=os.open(self.path,os.O_RDWR|os.O_NOCTTY|os.O_NONBLOCK)
+        try:
+            t=termios.tcgetattr(self.fd)
+            t[0]=t[1]=t[3]=0; t[2]=termios.CS8|termios.CREAD|termios.CLOCAL
+            t[4]=t[5]=termios.B115200
+            termios.tcsetattr(self.fd,termios.TCSANOW,t)
+        except BaseException:
+            os.close(self.fd); self.fd=None
+            raise
+        return self
+    def __exit__(self,*exc): os.close(self.fd)
+    def write(self,data,timeout):
+        deadline=time.monotonic()+timeout
+        while data:
+            remaining=deadline-time.monotonic()
+            if remaining<=0 or not select.select([], [self.fd], [], remaining)[1]:
+                raise TimeoutError('serial write timed out')
+            try: n=os.write(self.fd,data)
+            except BlockingIOError: continue
+            if n<=0: raise OSError('serial write made no progress')
+            data=data[n:]
+    def read(self,timeout):
+        if select.select([self.fd],[],[],max(0,timeout))[0]:
+            data=os.read(self.fd,4096)
+            if not data: raise OSError('serial disconnected')
+            return data
+        return b''
+
+
+class Logic:
+    """Only this adapter imports the hardware API. Tests supply a fake context manager."""
+    @contextmanager
+    def capture(self,a):
+        from saleae import automation
+        with automation.Manager.connect(port=a.saleae_port) as manager:
+            devices=[d for d in manager.get_devices() if not d.is_simulation]
+            if a.device:
+                if a.device not in {d.device_id for d in devices}: raise ValueError('requested analyser is not connected')
+                device=a.device
+            else:
+                if len(devices)!=1: raise ValueError('give --device: expected exactly one physical analyser')
+                device=devices[0].device_id
+            cfg=automation.LogicDeviceConfiguration(enabled_digital_channels=list(range(a.channels)),
+                digital_sample_rate=a.rate,digital_threshold_volts=a.threshold)
+            mode=automation.CaptureConfiguration(capture_mode=automation.TimedCaptureMode(duration_seconds=a.seconds))
+            with manager.start_capture(device_id=device,device_configuration=cfg,capture_configuration=mode) as capture:
+                yield capture,device
+
+
+def validate(a):
+    a.seconds=positive(a.seconds); a.threshold=positive(a.threshold)
+    if a.rate<=0 or not 1<=a.channels<=16 or not 1<=a.saleae_port<=65535:
+        raise ValueError('rate must be positive, channels 1..16, and server port 1..65535')
+    setup=[s for s in a.setup.split(';') if s]
+    program=[s for s in a.program.split(';') if s]
+    minimum=.3+.4*(1+len(setup))+1+.05*len(program)+1.2+.2
+    if a.seconds<minimum: raise ValueError(f'capture duration must be at least {minimum:.2f}s for these lines')
+    return setup,program
+
+
+def run(a, backend=None, serial_factory=Serial, clock=time.monotonic, wall=time.time):
+    setup,program=validate(a)
+    port=a.serial
+    if not port:
+        found=glob.glob('/dev/serial/by-id/*TinyG*-if00')
+        if len(found)!=1: raise ValueError(f'give --serial: found {len(found)} candidate ports')
+        port=found[0]
+    out=Path(a.out_dir); out.mkdir(exist_ok=False)
+    log=[]
+    manifest=dict(setup=setup,program=program,seconds=a.seconds,sample_rate=a.rate,
+                  threshold_volts=a.threshold,channels=a.channels,serial=os.path.basename(port),log=log,status='failed')
+    try:
+        started=clock(); deadline=started+a.seconds
+        with (backend or Logic()).capture(a) as (capture,device):
+            manifest['saleae_device']=device
+            manifest['capture_started_host']=wall()
+            with serial_factory(port) as serial:
+                def read_until(end):
+                    if end>deadline: raise TimeoutError('capture deadline reached')
+                    while clock()<end:
+                        data=serial.read(min(.05,end-clock()))
+                        if data: log.append(dict(t=wall(),elapsed=clock()-started,rx=data.decode(errors='replace')))
+                def send(line,wait):
+                    if clock()+wait>=deadline: raise TimeoutError('capture deadline reached before all commands were sent')
+                    data=(line.replace('|','\n')+'\n').encode()
+                    serial.write(data,timeout=deadline-clock()-wait)
+                    log.append(dict(t=wall(),elapsed=clock()-started,tx=line))
+                    read_until(clock()+wait)
+                read_until(clock()+.3)
+                send('{"mpo":null}',.4)
+                for line in setup: send(line,.4)
+                pause_end=clock()+1
+                read_until(pause_end)
+                for line in program: send(line,.05)
+                read_until(deadline-1.3)
+                for line,wait in [('{"sr":null}',.5),('{"mpo":null}',.4),('{"fbs":null}',.3)]: send(line,wait)
+            capture.wait()
+            capture.export_raw_data_csv(directory=str(out),digital_channels=list(range(a.channels)))
+            capture.save_capture(filepath=str(out/'capture.sal'))
+        manifest['status']='complete'
+    except BaseException as e:
+        manifest['error']=f'{type(e).__name__}: {e}'
+        raise
+    finally:
+        with open(out/'run.json','x') as file: json.dump(manifest,file,indent=2)
+    return manifest
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("out_dir"); ap.add_argument("seconds", type=float)
-    ap.add_argument("setup"); ap.add_argument("program")
-    ap.add_argument("--serial", default=os.environ.get("G2EMU_SERIAL"),
-                    help="controller serial port (default: $G2EMU_SERIAL, else the only /dev/serial/by-id/*TinyG* port)")
-    ap.add_argument("--saleae-port", type=int, default=10430)
-    ap.add_argument("--device", default=os.environ.get("G2EMU_SALEAE_DEVICE"), help="Saleae device id (default: the only physical device)")
-    ap.add_argument("--rate", type=int, default=12_500_000, help="digital sample rate, Hz")
-    ap.add_argument("--threshold", type=float, default=3.3, help="digital threshold, volts")
-    ap.add_argument("--channels", type=int, default=16)
-    a = ap.parse_args()
-    setup, prog = a.setup.split(";"), a.program.split(";")
-    port = a.serial
-    if not port:
-        found = glob.glob("/dev/serial/by-id/*TinyG*-if00")
-        if len(found) != 1:
-            sys.exit("capture: give --serial; found %d candidate ports" % len(found))
-        port = found[0]
-    os.makedirs(a.out_dir, exist_ok=False)
-
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY)
-    t = termios.tcgetattr(fd); t[0] = 0; t[1] = 0; t[2] = termios.CS8 | termios.CREAD | termios.CLOCAL; t[3] = 0
-    t[4] = t[5] = termios.B115200; termios.tcsetattr(fd, termios.TCSANOW, t)
-    log = []
-
-    def rd(seconds):
-        end = time.time() + seconds; b = b""
-        while time.time() < end:
-            if select.select([fd], [], [], 0.05)[0]:
-                b += os.read(fd, 4096)
-        return b.decode(errors="replace")
-
-    def send(line, wait):
-        os.write(fd, (line.replace("|", "\n") + "\n").encode())
-        log.append({"t": time.time(), "tx": line, "rx": rd(wait)})
-
-    rd(0.3)
-    send('{"mpo":null}', 0.4)          # machine position first: the end-of-move tail depends on it
-    for line in setup:
-        if line:
-            send(line, 0.4)
-
-    def run():
-        time.sleep(1.0)
-        for line in prog:
-            send(line, 0.05)
-        log.append({"t": time.time(), "tx": None, "rx": rd(a.seconds - 1.6)})
-
-    with automation.Manager.connect(port=a.saleae_port) as m:
-        device = a.device
-        if not device:
-            real = [d for d in m.get_devices() if not d.is_simulation]
-            if len(real) != 1:
-                sys.exit("capture: give --device; found %d physical analysers" % len(real))
-            device = real[0].device_id
-        cfg = automation.LogicDeviceConfiguration(enabled_digital_channels=list(range(a.channels)),
-                                                  digital_sample_rate=a.rate, digital_threshold_volts=a.threshold)
-        th = threading.Thread(target=run); th.start()
-        with m.start_capture(device_id=device, device_configuration=cfg,
-                             capture_configuration=automation.CaptureConfiguration(
-                                 capture_mode=automation.TimedCaptureMode(duration_seconds=a.seconds))) as c:
-            c.wait(); th.join()
-            c.export_raw_data_csv(directory=a.out_dir, digital_channels=list(range(a.channels)))
-            c.save_capture(filepath=os.path.join(a.out_dir, "capture.sal"))
-    send('{"sr":null}', 0.5); send('{"mpo":null}', 0.4); send('{"fbs":null}', 0.3)
-    os.close(fd)
-    json.dump({"setup": setup, "program": prog, "seconds": a.seconds, "sample_rate": a.rate, "threshold_volts": a.threshold,
-               "channels": a.channels, "serial": os.path.basename(port), "saleae_device": device, "log": log},
-              open(os.path.join(a.out_dir, "run.json"), "w"), indent=1)
-    print(log[-3]["rx"].strip()[:300])
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('out_dir');p.add_argument('seconds',type=positive);p.add_argument('setup');p.add_argument('program')
+    p.add_argument('--serial',default=os.environ.get('G2EMU_SERIAL'))
+    p.add_argument('--saleae-port',type=int,default=10430)
+    p.add_argument('--device',default=os.environ.get('G2EMU_SALEAE_DEVICE'))
+    p.add_argument('--rate',type=int,default=12500000);p.add_argument('--threshold',type=positive,default=3.3)
+    p.add_argument('--channels',type=int,default=16)
+    try: run(p.parse_args())
+    except (OSError,ValueError,RuntimeError,ImportError) as e: p.exit(2,f'capture: {e}\n')
 
 
-if __name__ == "__main__":
-    main()
+if __name__=='__main__': main()
