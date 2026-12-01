@@ -3,6 +3,7 @@
 # Copyright (c) 2026 Riley Porter
 """Deterministic run summaries. Captures and reviewed locks are inputs, never prose prompts."""
 import argparse
+import hashlib
 from itertools import zip_longest
 import json
 import os
@@ -10,12 +11,14 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 import recording_lock
 from run_display import difference_window, facts_table
 from preview import make_image
 from store import LocalStore, canonical
 from limits import compare_known
+from limits_core import scan
 from viewpack import convert
 from viewpack_lod import build_index
 
@@ -96,6 +99,63 @@ def capture(prefix, expected, program, binary=None, corpus=None, setup=None):
     return main.read_bytes()
 
 
+def added_before(args, name, profile):
+    """Measure new PR program text with the base binary/setup, never a fabricated lock entry.
+
+    A fresh directory prevents reuse across different binaries or PR revisions. Keep
+    all three sidecars for the paired pack and for later inspection of failed probes.
+    """
+    if not args.base_binary or not args.base_setup or not args.corpus:
+        raise ValueError('base binary, base setup and current corpus are required for a new-program comparison')
+    source = args.corpus / (name + '.gcode')
+    program_hash = hashlib.sha256(source.read_bytes()).hexdigest()
+    args.base_captures.mkdir(parents=True, exist_ok=True)
+    prefix = Path(tempfile.mkdtemp(prefix='added-', dir=args.base_captures)) / name
+    data = capture(prefix, None, name, args.base_binary, args.corpus, args.base_setup)
+    entry, actual_profile = recording_lock.entry(Path(str(prefix) + '.jsonl'), name)
+    if actual_profile != profile:
+        raise ValueError('base probe profile differs from the current recording profile')
+    # JSON command errors need not cause a nonzero process exit. Do not present a
+    # base run that rejected the new program as a valid before measurement. Status
+    # 15 is the simulator's normal initializing banner, before commands are read.
+    for line in data.splitlines():
+        record = json.loads(line)
+        if record['t'] != 'tx':
+            continue
+        text_error = re.match(r'^g2core\[(?:mm|inch)\] err\[(\d+)\]:', record['s'])
+        if text_error:
+            raise ValueError(f'base firmware rejected a command: status {text_error[1]} at tick {record["k"]}')
+        try:
+            reply = json.loads(record['s'])
+        except ValueError:
+            continue
+        footer = reply.get('f') if isinstance(reply, dict) else None
+        initializing = (isinstance(reply, dict) and isinstance(reply.get('r'), dict)
+                        and reply['r'].get('msg') == 'Loading configs from EEPROM')
+        if isinstance(footer, list) and len(footer) > 1 and footer[1] != 0 and not (footer[1] == 15 and initializing):
+            raise ValueError(f'base firmware rejected a command: status {footer[1]} at tick {record["k"]}')
+    # Conversion checks steps against main pulse counts/positions/hashes before we
+    # attach any before facts or limit delta to the summary.
+    convert([('before', prefix)], title=name)
+    measured = scan(name, Path(str(prefix) + '.jsonl'), Path(str(prefix) + '.meta.jsonl'))['violations']
+    if hashlib.sha256(source.read_bytes()).hexdigest() != program_hash:
+        raise ValueError('new program text changed during the base probe')
+    return entry, data, prefix, measured, program_hash
+
+
+def probe_reason(error, args):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'base simulator exceeded the 600-second wall-time limit'
+    reason = error.strerror if isinstance(error, OSError) else str(error)
+    for root in (args.base_captures, args.pack_captures, args.captures, args.corpus,
+                 args.base_corpus, args.base_setup, args.base_binary):
+        if root:
+            reason = reason.replace(str(root), '<input>')
+    # This field is proposed for a JS-validated service: bound UTF-16 units too.
+    return ((reason.splitlines() or ['base comparison unavailable'])[0]
+            .encode('utf-16-le', errors='replace')[:1000].decode('utf-16-le', errors='ignore'))
+
+
 def generate(args):
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repository):
         raise ValueError('invalid repository')
@@ -159,9 +219,22 @@ def generate(args):
             failure('limits', report_error)
         if name in limit_failures:
             failure('limits', limit_failures[name])
+        probe_prefix = None
+        probe_data = None
+        if item['status'] == 'added':
+            try:
+                measured, probe_data, probe_prefix, base_violations, program_hash = added_before(args, name, expected['profile'])
+                more, less = delta(base_violations, [v for v in observed if v['program'] == name])
+                a = measured
+                item.update(before=a, violations_added=more, violations_removed=less,
+                            base_probe=dict(status='measured', program_sha256=program_hash))
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired, StopIteration) as error:
+                probe_prefix = None
+                probe_data = None
+                item['base_probe'] = dict(status='unavailable', reason=probe_reason(error, args))
         if item['status'] != 'unchanged':
-            base_data=None
-            if a:
+            base_data=probe_data
+            if a and base_data is None:
                 try:
                     base_data=store.get(a['sha256'],a['bytes'])
                 except (OSError,ValueError,EOFError):
@@ -171,8 +244,9 @@ def generate(args):
             try:
                 runs=[]
                 if a:
-                    prefix=args.base_captures/name
-                    base_data=capture(prefix,a,name,args.base_binary,args.base_corpus,args.base_setup)
+                    prefix=probe_prefix or args.base_captures/name
+                    if probe_data is None:
+                        base_data=capture(prefix,a,name,args.base_binary,args.base_corpus,args.base_setup)
                     store.put(base_data);runs.append(('before',prefix))
                 if b:
                     prefix=args.pack_captures/name
@@ -202,8 +276,10 @@ def generate(args):
         programs.append(item)
     result=dict(schema=1,repository=args.repository,commit=args.commit,base_commit=args.base_commit,
                 profile={k:expected['profile'][k] for k in ('name','dda_hz')},
-                totals=dict(programs=len(programs),changed=sum(p['before']!=p['after'] for p in programs),
-                            failed=sum(p['status']=='failed' for p in programs),violations_added=len(added),violations_removed=len(removed)),programs=programs)
+                totals=dict(programs=len(programs),changed=sum(p['status']=='added' or p['before']!=p['after'] for p in programs),
+                            failed=sum(p['status']=='failed' for p in programs),
+                            violations_added=sum(len(p['violations_added']) for p in programs),
+                            violations_removed=sum(len(p['violations_removed']) for p in programs)),programs=programs)
     if args.event:
         pr=pull_request(json.loads(args.event.read_text()))
         if pr is not None:result['pull_request']=pr

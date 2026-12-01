@@ -31,6 +31,9 @@ def facts_table(summary, urls=None):
         raise ValueError('invalid summary rate')
     headings = ['Program', 'Status', 'Segments before → after', 'End seconds before → after',
                 'Final steps equal', 'Violations added / removed', 'First differing record', 'Failure']
+    probes = any('base_probe' in p for p in summary['programs'])
+    if probes:
+        headings.append('Before source')
     if urls is not None:
         headings.append('Viewer')
     result = '| ' + ' | '.join(headings) + ' |\n|' + '---|' * len(headings) + '\n'
@@ -48,6 +51,11 @@ def facts_table(summary, urls=None):
                   metric(a, 'end_tick', True) + ' → ' + metric(b, 'end_tick', True),
                   equal, f"{len(p.get('violations_added', []))} / {len(p.get('violations_removed', []))}",
                   (p.get('first_difference') or {}).get('record', ''), p.get('failure', {}).get('reason', '')]
+        if probes:
+            probe = p.get('base_probe', {})
+            values.append('base build, new PR program' if probe.get('status') == 'measured' else
+                          'unavailable: ' + probe.get('reason', '') if probe.get('status') == 'unavailable' else
+                          'base lock' if a else 'none')
         row = [cell(v) for v in values]
         if urls is not None:
             row.append('[open](' + urls[p['program']] + ')')

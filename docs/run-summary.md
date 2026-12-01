@@ -46,7 +46,10 @@ built base binary, base corpus and setup to recapture **only changed programs**,
 metadata and steps. Fresh after captures without steps are likewise recaptured separately
 and checked against their actual gate hash and summary before use. Neither recapture can
 silently replace a mismatching gate result. Missing base inputs, crashes or unknown scales
-produce `pack: null` with a bounded failure reason. Added programs have no first difference.
+produce `pack: null` with a bounded failure reason. For an added program, the new program
+text can also be run on the base build; see [the base-probe proposal](added-before-proposal.md).
+A successful probe supplies a measured before side and first difference, while the
+status stays `added`. An unavailable probe preserves the after-only result.
 Symmetry-only limit probes outside the corpus currently have facts but no pack; their
 forward/reverse capture mapping needs an explicit simulator-side contract.
 
