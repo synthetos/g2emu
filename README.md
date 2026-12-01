@@ -1,56 +1,244 @@
 # g2emu
 
-Test tools for g2core-family motion controllers that do not depend on one firmware version: the recording
-format and its comparison, checks of motion against a machine's own limits, capture of step pulses from a real
-board, and (planned) a runner for firmware images on an emulated processor.
+Test tools for g2core-family motion controllers that do not depend on one firmware version:
 
-A firmware repository keeps what is specific to it (the build that compiles it for a PC, its test programs, its
-expected recordings and its list of known violations) and takes this repository as a submodule for the tools.
+- **`check/`** runs a firmware's test programs on its PC simulator and judges the result: recordings compared
+  byte for byte, motion checked against the machine's own limits, sanitizer reports compared with a known set.
+- **`bench/`** records step pulses from a real board with a logic analyser and compares them, pulse for pulse,
+  with a simulation or with another capture.
 
-## check/: run a firmware's test programs and judge the result
+A firmware repository keeps what is specific to it: the build that compiles it for a PC, its test programs, its
+expected recordings and its lists of known violations. It takes this repository as a submodule for the tools.
 
-Used from a firmware repository that has this repository as a submodule inside its simulator directory (the
-directory holding `corpus/`, `recordings/`, the simulator's `Makefile` and the two known lists). Set
-`G2EMU_SIM_ROOT` to that directory to use a checkout that is not a submodule.
+## Contents
 
-| Tool | What it does |
+- [Quick start in a firmware repository](#quick-start-in-a-firmware-repository)
+- [The simulator directory](#the-simulator-directory)
+- [check/ci.py: the whole recipe](#checkcipy-the-whole-recipe)
+- [check/recordings.py: run, compare, regenerate](#checkrecordingspy-run-compare-regenerate)
+- [check/limits.py: motion limits](#checklimitspy-motion-limits)
+- [check/sanitizers.py: sanitizer reports](#checksanitizerspy-sanitizer-reports)
+- [Changing motion on purpose](#changing-motion-on-purpose)
+- [bench/: a real board](#bench-a-real-board)
+- [Using the tools outside a submodule](#using-the-tools-outside-a-submodule)
+- [Licence](#licence)
+
+## Quick start in a firmware repository
+
+g2core carries this repository at `sim/tools`. From the root of a g2core checkout:
+
+```sh
+git submodule update --init sim/tools
+python3 sim/tools/check/ci.py --jobs 4
+```
+
+That builds the simulator, runs the unit tests, runs every program in `sim/corpus/`, compares each recording
+with `sim/recordings/`, and checks the motion limits against `sim/limits-known.json`. It is the same command the
+firmware's CI runs. It needs Python 3 (standard library only), GNU make and a C++ compiler that can build 32-bit
+programs (`g++-multilib` on Ubuntu). Set `CXX` to choose the compiler.
+
+The exit status is 0 only when every stage passed.
+
+## The simulator directory
+
+The tools work on one directory in the firmware repository, here called the simulator directory. They expect:
+
+| Path | What it is |
 |---|---|
-| `ci.py` | The whole recipe, the same locally and in CI: build the simulator, run the unit tests, run every program, compare recordings, check motion limits |
-| `recordings.py` | Run programs in parallel, compare each recording with its committed reference byte for byte, regenerate references on purpose |
-| `limits.py` | Judge recordings against the machine's own settings: junction velocity steps, forward/reverse time symmetry, abrupt stops and starts, executed against planned direction; compare the result with the firmware's known list |
-| `sanitizers.py` | Collect address and undefined-behaviour sanitizer reports from a run and compare them with the known set for the reviewed compiler |
+| `Makefile` | builds the simulator executable into `build/` |
+| `corpus/` | the test programs (`*.gcode`), in sub-folders; `corpus/_setup.gcode` is sent before each one |
+| `recordings/` | one committed recording per program (`*.jsonl.gz`) |
+| `limits-known.json` | the motion-limit violations that exist today, one entry each |
+| `sanitizers-known.json` | the sanitizer reports that exist today, for the reviewed compiler |
+| `scripts/` | the firmware's own simulator tests |
+| `build/` | build output and the results of a run (not committed) |
 
-`python3 check/ci.py --jobs 4` from anywhere inside the firmware repository runs everything.
+The tools find it by walking up from their own location to the first directory that has `corpus/` and
+`recordings/`, which is the case when this repository is a submodule inside it.
 
-## bench/: step pulses from a real board
+## check/ci.py: the whole recipe
+
+```
+python3 check/ci.py [--jobs N] [--output DIR] [all | build | tests | run | compare | limits]
+```
+
+| Stage | What it does | Fails when |
+|---|---|---|
+| `build` | `make` in the simulator directory | the build fails |
+| `tests` | the tools' unit tests, then the firmware's `scripts/` tests | any test fails |
+| `run` | every program in `corpus/` through the simulator, `N` at a time | a program crashes, times out or does not finish |
+| `compare` | every recording against its committed reference | any byte differs, or a program has no reference, or a reference has no program |
+| `limits` | motion limits, compared with `limits-known.json` | a new violation, a changed one, or a listed one that no longer occurs |
+
+`all` (the default) runs them in order and stops after `build` or `tests` if either fails. Results go to
+`build/ci/` unless `--output` says otherwise; each stage writes `stage-<name>.json` with its status and time.
+The environment variable `G2CORE_SIM` names a simulator executable to use instead of `build/g2core-sim`.
+
+## check/recordings.py: run, compare, regenerate
+
+```
+python3 check/recordings.py run   [files ...] [--jobs N] [--binary PATH] [--no-build] [--output DIR]
+python3 check/recordings.py check             [--jobs N] [--binary PATH] [--no-build] [--output DIR] [--recordings DIR]
+python3 check/recordings.py regen [files ...] [--jobs N] [--binary PATH] [--no-build] [--output DIR]
+```
+
+- **`run`** runs the named programs, or all of them, and writes a recording and a metadata side file for each
+  into `--output` (default `build/run/`). Use it to look at one program:
+
+  ```sh
+  python3 sim/tools/check/recordings.py run sim/corpus/feature/smoke.gcode --jobs 1
+  ```
+
+- **`check`** runs everything and compares with the committed references. With `--recordings DIR` it compares
+  recordings that already exist and runs nothing. The first differing record of each program is printed.
+- **`regen`** rewrites the committed references from a fresh run. Use it only when motion is meant to change;
+  see [Changing motion on purpose](#changing-motion-on-purpose).
+
+`--no-build` skips the build; `--binary` chooses the executable.
+
+A recording is JSON lines: the firmware's replies, one record per stepper segment, events, and a final record
+with each motor's step count, net position and a hash of its step timeline. The firmware repository documents
+the exact fields.
+
+## check/limits.py: motion limits
+
+Judges recordings against the settings in force when they were made, not against earlier output.
+
+```
+python3 check/limits.py --recordings DIR --known limits-known.json [--report FILE] [--diagnostics FILE] [--survey]
+python3 check/limits.py --corpus DIR --work-dir DIR --sim 'COMMAND' [--known FILE] [--report FILE] [--survey]
+```
+
+The first form checks recordings that exist, with their `.meta.jsonl` side files beside them or in
+`--meta-dir`. The second runs the programs itself; `COMMAND` is the simulator command line with the
+placeholders `{program}`, `{out}` and `{meta}`:
+
+```sh
+python3 sim/tools/check/limits.py --corpus sim/corpus --work-dir sim/build/limits \
+    --sim 'sim/build/g2core-sim {program} --setup sim/corpus/_setup.gcode --out {out} --meta {meta}' \
+    --known sim/limits-known.json
+```
+
+What is checked:
+
+| Check | Rule |
+|---|---|
+| A | At a junction between two moves, no axis changes velocity by more than `(sqrt(3)/10) * T^2 * J` for that axis's jerk `J` and the junction integration time `T` |
+| B | The same path takes the same time forwards and backwards |
+| C | Motion does not start or stop abruptly, except where the program asks for it |
+| D | The direction of the steps actually taken agrees with the planner's direction for the block |
+| I | Reported, not judged: a limit setting changed while motion was in progress |
+
+Each violation is compared with `--known`. A violation that is not listed, a listed one whose numbers changed,
+and a listed one that no longer occurs all fail, so the list always matches the firmware exactly. `--report`
+writes every measured violation for review; it never changes the known list. `--survey` prints every program
+with its worst violation and still returns the gate's status.
+
+## check/sanitizers.py: sanitizer reports
+
+```
+python3 check/sanitizers.py --recordings DIR --known sanitizers-known.json --report FILE [--compiler-version V]
+```
+
+`DIR` holds the output of a run made with a simulator built with AddressSanitizer and
+UndefinedBehaviorSanitizer. Reports are reduced to distinct sites (sanitizer, kind, source file, line) per
+program and compared with the known set. Which reports a sanitizer can make depends on the compiler, so the known
+set names the compiler it was reviewed with. Pass `--compiler-version "$($CXX -dumpfullversion)"`: with the same
+major version a new or removed site fails; with another version the differences are printed and not judged. A
+version that cannot be read is an error.
+
+## Changing motion on purpose
+
+A fix that changes how the machine moves carries its evidence in the same commit:
+
+```sh
+python3 sim/tools/check/recordings.py regen --jobs 4      # rewrite the references that changed
+git diff --stat sim/recordings                            # exactly which programs moved differently
+python3 sim/tools/check/ci.py limits                      # lists entries that are now stale or new
+```
+
+Then edit `limits-known.json` by hand: remove the violations the fix clears, and explain any that changed. The
+tools never edit that list themselves. Run `ci.py` again; it must pass.
+
+A fix for something no program reaches yet adds a program first: a `.gcode` file in `corpus/`, its recording from
+`regen`, and its name in the known list's program manifest.
+
+## bench/: a real board
 
 Records the step and direction pins of a controller with a Saleae Logic analyser while sending it G-code, and
-turns the capture into the same step-timeline form the simulator writes, so a board and a simulation can be
-compared pulse for pulse.
+turns the capture into the step-timeline form the simulator writes.
 
-| Tool | What it does |
-|---|---|
-| `capture.py` | Sends setup and program lines over serial while the analyser records; writes `digital.csv`, `capture.sal` and `run.json` (every line sent, every reply, machine position before and after, firmware build) into a new run directory |
-| `sal2steps.py` | Converts `digital.csv` into a step timeline: one line per pulse, `tick motor dir`, at 400 kHz ticks |
-| `compare_steps.py` | Compares two step timelines aligned on their first pulse: pulse counts, net position, direction, per-pulse time difference, a fitted clock ratio and what remains after it; optional plot. Exit 0 when counts, directions and net positions agree |
-| `count.py` | Forward and reverse pulse counts on one axis |
-| `segments.py` | Runs of pulses per axis and direction with entry, exit and peak speed |
-| `rate.py` | Speed from pulse spacing around the largest change |
-| `flash_due.sh` | Writes and verifies an image on an Arduino Due through a J-Link with OpenOCD |
+Needs Python 3, the `logic2-automation` package, and Logic 2 running with its automation server
+(`Logic --automation`). `matplotlib` is needed only for plots.
 
-Needs Python 3, the `logic2-automation` package and Logic 2 running with its automation server for `capture.py`,
-and `matplotlib` only for `compare_steps.py --plot`.
+### capture.py
 
-A step timeline's tick unit is the step clock of whatever produced it: 400 kHz for the default simulator
-profile and for `sal2steps.py`, 100 kHz for a simulator built with Arduino Due timing. Give `compare_steps.py`
-`--hz-a` or `--hz-b` when a side is not 400 kHz.
+```
+python3 bench/capture.py OUT_DIR SECONDS 'SETUP;LINES' 'PROGRAM;LINES'
+        [--serial PATH] [--saleae-port N] [--device ID] [--rate HZ] [--threshold V] [--channels N]
+```
 
-Example, an Arduino Due with X step on channel 10 and X direction on channel 8:
+Sends the setup lines one at a time, starts a capture of `SECONDS`, and one second in sends the program lines.
+A `|` inside a program entry joins lines into one write so they reach the planner together. `OUT_DIR` is created
+and must not exist: a run is never overwritten. It receives `digital.csv` (every edge), `capture.sal`, and
+`run.json` (the lines sent, every reply, machine position before and after, the firmware build string, the
+capture settings).
+
+The serial port defaults to `$G2EMU_SERIAL`, else the only `/dev/serial/by-id/*TinyG*` port; the analyser
+defaults to `$G2EMU_SALEAE_DEVICE`, else the only physical device.
+
+### sal2steps.py
+
+```
+python3 bench/sal2steps.py CAPTURE_DIR [--map X=10:8,Y=9:7,Z=11:6] [--out FILE]
+```
+
+Writes `board.steps`: one line per step pulse, `tick motor dir`, at 400 kHz ticks, with tick 0 at the start of
+the capture. `--map` gives each motor's step channel and direction channel. Direction low counts as positive.
+`board.steps.json` beside it records the source file's checksum, the map, pulse counts and net position.
+
+### compare_steps.py
+
+```
+python3 bench/compare_steps.py A.steps B.steps [--hz-a N] [--hz-b N] [--label-a A] [--label-b B]
+        [--steps-per-mm N] [--plot OUT.png]
+```
+
+Aligns the two timelines on their first pulse and prints, per motor: pulse counts, net position, how many
+pulses differ in direction, the largest pulse-time difference, a fitted clock ratio between the two sides, and
+what remains after that fit. Exit status 0 when counts, directions and net positions agree; timing differences
+are reported, not judged. A timeline's tick unit is the step clock of whatever produced it: 400 kHz by default,
+100 kHz for a simulator built with Arduino Due timing, so give `--hz-a 100000` for such a file.
+
+### Smaller tools
+
+```
+python3 bench/count.py    CAPTURE_DIR STEP_CHANNEL DIR_CHANNEL        # forward, reverse and net pulses
+python3 bench/segments.py CAPTURE_DIR [STEPS_PER_MM] [X=10:8,Y=9:7]   # runs of pulses with entry, exit and peak speed
+python3 bench/rate.py     CAPTURE_DIR STEP_CHANNEL [STEPS_PER_MM]     # speed around the largest change
+bench/flash_due.sh IMAGE.bin                                          # Arduino Due through a J-Link with OpenOCD
+```
+
+### Example: board against simulation
 
 ```sh
 python3 bench/capture.py runs/feed-300-600 9 '{"xam":1};{"1pm":2};G21 G90 G94;G92 X0' 'G1 X20 F300|G1 X40 F600'
 python3 bench/sal2steps.py runs/feed-300-600 --map X=10:8
-python3 bench/compare_steps.py simulated.steps runs/feed-300-600/board.steps --plot compare.png
+python3 bench/compare_steps.py simulated.steps runs/feed-300-600/board.steps --label-a simulator --label-b board --plot compare.png
+```
+
+## Using the tools outside a submodule
+
+Point `G2EMU_SIM_ROOT` at a firmware's simulator directory:
+
+```sh
+G2EMU_SIM_ROOT=~/src/g2/sim python3 check/ci.py --jobs 4
+```
+
+The tools' own unit tests need the same variable:
+
+```sh
+cd check && G2EMU_SIM_ROOT=~/src/g2/sim python3 -m unittest discover -s .
 ```
 
 ## Licence

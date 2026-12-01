@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
-"""Recording-based motion-limit checks for g2core (standard library only).
+"""Recording-based motion-limit checks (standard library only).
 
-Example (from sim/):
-  python3 scripts/limits.py --corpus corpus --work-dir results/baseline \
-    --sim './build/g2core-sim {program} --setup corpus/_setup.gcode --out {out} --meta {meta}' \
-    --known limits-known.json --survey
+Run the programs and check them; {program}, {out} and {meta} are placeholders in the simulator command:
+  python3 limits.py --corpus corpus --work-dir build/limits \
+      --sim './build/g2core-sim {program} --setup corpus/_setup.gcode --out {out} --meta {meta}'
 
-Or check existing main recordings plus their .meta.jsonl sidecars:
-  python3 scripts/limits.py --recordings results/baseline/recordings --known limits-known.json
+Or check existing main recordings plus their .meta.jsonl side files:
+  python3 limits.py --recordings build/ci/recordings --known limits-known.json
 
 Every new, removed or materially changed known violation fails. --survey prints every
 program and the worst violation, then still returns the gate's status. --report writes
