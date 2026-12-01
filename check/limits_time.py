@@ -8,8 +8,8 @@ import shlex
 import subprocess
 
 from limits_core import records, number
+from schema import capture_header, main_record
 
-TIME_ABSOLUTE = 1 / 400_000  # one DDA tick, seconds
 TIME_RELATIVE = 1e-5  # 10 ppm for accumulated f32 segment durations
 CASES = [
     ("long_line", [(0, 0), (100, 0)], 1000),
@@ -36,9 +36,15 @@ def invoke(command, source, output, meta):
     subprocess.run(args, check=True, timeout=300, stdout=subprocess.DEVNULL)
 
 
-def duration(path):
+def measurement(path):
     total, count, ended = 0.0, 0, False
-    for record in records(path):
+    hz = None
+    for ordinal, record in enumerate(records(path)):
+        main_record(record, ordinal)
+        if ordinal == 0:
+            hz = capture_header(record)
+        if ended:
+            raise ValueError(f"{path}: records after end")
         if record["t"] == "seg":
             dt = number(record["dt"])
             if dt <= 0:
@@ -60,7 +66,17 @@ def duration(path):
             ended = True
     if not ended or count == 0 or not math.isfinite(total):
         raise ValueError(f"{path}: missing motion or end record")
-    return total
+    return total, hz
+
+
+def duration(path):
+    return measurement(path)[0]
+
+
+def symmetry_tolerance(times, rates):
+    if len(set(rates)) != 1:
+        raise ValueError("symmetry captures have different dda_hz")
+    return 1 / rates[0] + TIME_RELATIVE * max(times)
 
 
 def symmetry(command, directory):
@@ -73,16 +89,18 @@ def symmetry(command, directory):
         for name, points, feed in CASES[2:]:
             cases.append((f"{name}_fro_{factor:g}", points, feed, f"{{fro:{factor:g}}}\n"))
     for name, points, feed, preamble in cases:
-        times = []
+        times, rates = [], []
         for label, vertices in [("forward", points), ("reverse", list(reversed(points)))]:
             source = directory / f"{name}-{label}.gcode"
             output = source.with_suffix(".jsonl")
             source.write_text(program(vertices, feed, preamble))
             invoke(command, source, output, source.with_suffix(".meta.jsonl"))
-            times.append(duration(output))
+            seconds, hz = measurement(output)
+            times.append(seconds)
+            rates.append(hz)
         forward, reverse = times
         delta = abs(forward - reverse)
-        tolerance = TIME_ABSOLUTE + TIME_RELATIVE * max(times)
+        tolerance = symmetry_tolerance(times, rates)
         result = dict(program=name, check="B", forward=forward, reverse=reverse, delta=delta, tolerance=tolerance)
         results.append(result)
         if delta > tolerance:
