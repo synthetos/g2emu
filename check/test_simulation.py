@@ -69,7 +69,7 @@ class SimulationTests(unittest.TestCase):
         with patch('simulate.run_piece',side_effect=lambda source,binary,setup,prefix,timeout:fixture(prefix)),patch('simulate.scan',return_value={'violations':[{'program':'submitted/reproducer','check':'A','tick':20,'axis':'x','value':2.0}]}):
             s=simulate(self.r/'snapshot','unused',self.setup,self.r/'violation',{'name':'due','dda_hz':100000})
         validate(s,m);self.assertEqual(s['programs'][0]['failure']['stage'],'limits');self.assertIsNotNone(s['programs'][0]['trace'])
-        self.assertIn('observed limit violations',result(m,s,'https://example.test','10-1'))
+        self.assertIn('limit violation observed',result(m,s,'https://example.test','10-1'))
 
     def test_crlf_artifact_mutation_is_not_approved_bytes(self):
         self.make();p=self.r/'snapshot/reproducer.gcode';p.write_bytes(p.read_bytes().replace(b'\n',b'\r\n'))

@@ -20,23 +20,44 @@ def announcement(m):
             'Later issue edits do not change this request. Inputs are in the simulation-request artifact on this run.\n')
 
 
+def evidence_value(v, key):
+    value = v[key]
+    if type(value) not in (int, float):
+        return str(value)
+    unit = ''
+    if v.get('check') in ('A', 'C', 'D', 'I') and key in ('step', 'bound', 'uncertainty', 'planner_step', 'direction_excess'):
+        axis = str(v.get('axis', '')).upper()
+        unit = ' mm/min' if axis in ('X', 'Y', 'Z') else ' deg/min' if axis in ('A', 'B', 'C') else ''
+    elif v.get('check') == 'B' and key in ('forward', 'reverse', 'delta', 'tolerance'):
+        unit = ' s'
+    return format(value, '.4g') + unit
+
+
 def result(m,s,service,run_id):
     validate_manifest(m)
     if s['simulation']['request_sha256']!=sha(canonical(m)):raise ValueError('result does not match request')
-    addresses=dict(links(s,run_id,service));count=sum(len(p['violations_added']) for p in s['programs'])
-    text=marker(m)+'\n**Simulation result**: '+str(len(s['programs']))+' submitted programs, '+str(s['totals']['failed'])+' failed, '+str(count)+' observed limit violations. [Open the run]('+addresses['run']+').\n\n'
+    addresses=dict(links(s,run_id,service))
+    limited=sum(bool(p['violations_added']) for p in s['programs'])
+    unavailable=sum(p['status']=='failed' and p.get('failure',{}).get('stage')!='limits' for p in s['programs'])
+    text=marker(m)+'\n**Simulation result**: '+str(len(s['programs']))+(' submitted program: ' if len(s['programs'])==1 else ' submitted programs: ')+str(limited)+' with a limit violation, '+str(unavailable)+' could not be run. [Open the run]('+addresses['run']+').\n\n'
     text+='Firmware `'+m['commit']+'`; standard setup. A clean scan does not establish that the reported bug is absent.\n\n'
     for p in s['programs']:
-        text+='**'+cell(p['program'])+'**: '+cell(p['status'])+'. '
-        if p.get('failure'):text+=cell(p['failure']['reason'])+'. '
+        failure=p.get('failure') or {}
+        if p['status']=='failed' and failure.get('stage')!='limits':
+            verdict='could not be run: '+failure.get('reason','unknown reason')
+        elif p['violations_added']:
+            verdict='limit violation observed'
+        else:
+            verdict='measured; no limit violations observed'
+        text+='**'+cell(p['program'])+'**: '+cell(verdict)+'. '
         text+='[Trace]('+addresses[p['program']]+')\n\n'
         if p.get('image'):text+='[!['+p['program']+']('+origin(service)+'/i/sha256/'+p['image']+'.svg)]('+addresses[p['program']]+')\n\n'
         violations=p['violations_added']
         if violations:
-            text+='| Check | Tick | Axis | Evidence |\n|---|---|---|---|\n'
+            text+='| Check | Tick | Time (s) | Axis | Evidence |\n|---|---|---|---|---|\n'
             for v in violations[:50]:
-                evidence=', '.join(k+'='+str(v[k]) for k in sorted(v) if k not in ('program','check','tick','axis'))
-                text+='| '+' | '.join(cell(x) for x in (v.get('check',''),v.get('tick',''),v.get('axis',''),evidence))+' |\n'
+                evidence=', '.join(k+'='+evidence_value(v,k) for k in sorted(v) if k not in ('program','check','tick','axis'))
+                text+='| '+' | '.join(cell(x) for x in (v.get('check',''),v.get('tick',''),format(v['tick']/s['profile']['dda_hz'],'.4g') if 'tick' in v else '',v.get('axis',''),evidence))+' |\n'
             if len(violations)>50:text+='\nShowing 50 violations; the run contains all '+str(len(violations))+'.\n'
             text+='\n'
     if s['simulation']['overlay']:
