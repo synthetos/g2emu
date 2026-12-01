@@ -35,11 +35,20 @@ class SimulationTests(unittest.TestCase):
             e=copy.deepcopy(self.event);e['comment']['body']+=suffix
             with self.assertRaises(ValueError):self.make(e)
         self.assertEqual(bounded('G1 X1\r\n'),b'G1 X1\n')
-    def test_form_checkbox_not_code_and_edited_events_ignored(self):
-        e=copy.deepcopy(self.event);e['action']='opened';e['issue']['body']='### G-code reproducer\n\n```gcode\nG1 X1\n```\n\n### Control G-code\n\n_No response_\n\n### Simulation request\n\n- [x] simulate this\n'
+    def test_form_gcode_requests_without_opt_in(self):
+        e=copy.deepcopy(self.event);e['action']='opened'
+        e['issue']['body']='### G-code reproducer\n\n```gcode\nG1 X1\n```\n\n### Control G-code\n\n_No response_\n'
         self.assertEqual(extract(e,'issues'),{'gcode':'G1 X1\n'})
         e['action']='edited';self.assertIsNone(extract(e,'issues'))
-        e['action']='opened';e['issue']['body']=e['issue']['body'].replace('- [x]','- [ ]');self.assertIsNone(extract(e,'issues'))
+        e['action']='opened'
+        for value in ('','_No response_','```gcode\n\n```','```gcode\n_No response_\n```'):
+            e['issue']['body']='### G-code reproducer\n\n'+value+'\n\n### Control G-code\n\n_No response_\n'
+            self.assertIsNone(extract(e,'issues'))
+            self.assertIsNone(snapshot(e,'issues',self.r/'not-created',repository='synthetos/g2',run_id=10,run_attempt=1,commit='a'*40,tools_commit='b'*40,setup=self.setup))
+            self.assertFalse((self.r/'not-created').exists())
+        e['issue']['body']='Ordinary issue with ```gcode G1 X1```'
+        self.assertIsNone(extract(e,'issues'))
+
     def test_single_control_and_failure_shapes(self):
         self.event['comment']['body']+='\n```control\nG1 X2\n```';m=self.make()
         def fake(source,binary,setup,prefix,timeout):fixture(prefix)

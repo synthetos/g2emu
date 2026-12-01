@@ -43,14 +43,18 @@ def fences(text):
     return found
 
 
-def form(body):
+def form(body, optional=False):
+    body=body.replace('\r\n','\n')
     headings=list(re.finditer(r'^### ([^\n]+)\n',body,re.M));sections={}
     for i,m in enumerate(headings):
         label=m[1].strip()
         if label in sections: raise ValueError('duplicate issue field')
         sections[label]=body[m.end():headings[i+1].start() if i+1<len(headings) else len(body)].strip()
-    value=fences(sections.get('G-code reproducer',''))
+    reproducer=sections.get('G-code reproducer','')
+    if optional and reproducer in ('','_No response_'): return None
+    value=fences(reproducer)
     if set(value)!={'gcode'}: raise ValueError('one reproducer is required')
+    if optional and value['gcode'].strip() in ('','_No response_'): return None
     control=sections.get('Control G-code','')
     if control and control!='_No response_':
         c=fences(control)
@@ -65,10 +69,8 @@ def extract(event, kind):
     if issue.get('pull_request') or event.get('sender',{}).get('type')=='Bot': return None
     if kind=='issues' and event.get('action')=='opened':
         body=issue.get('body') or ''
-        # Only the dedicated field authorizes a request, not a checkbox inside G-code.
-        match=re.search(r'^### Simulation request\n(.*?)(?=^### |\Z)',body,re.M|re.S)
-        if not match or not re.search(r'^- \[[xX]\] simulate this\s*$',match[1],re.M): return None
-        return form(body)
+        if not re.search(r'^### G-code reproducer\r?$',body,re.M): return None
+        return form(body,optional=True)
     if kind=='issue_comment' and event.get('action')=='created':
         body=event.get('comment',{}).get('body') or ''
         first,_,rest=body.partition('\n')
