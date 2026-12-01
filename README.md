@@ -7,7 +7,20 @@ board, and (planned) a runner for firmware images on an emulated processor.
 A firmware repository keeps what is specific to it (the build that compiles it for a PC, its test programs, its
 expected recordings and its list of known violations) and takes this repository as a submodule for the tools.
 
-Status: being assembled. `bench/` is usable today; the rest moves here from the g2core simulator.
+## check/: run a firmware's test programs and judge the result
+
+Used from a firmware repository that has this repository as a submodule inside its simulator directory (the
+directory holding `corpus/`, `recordings/`, the simulator's `Makefile` and the two known lists). Set
+`G2EMU_SIM_ROOT` to that directory to use a checkout that is not a submodule.
+
+| Tool | What it does |
+|---|---|
+| `ci.py` | The whole recipe, the same locally and in CI: build the simulator, run the unit tests, run every program, compare recordings, check motion limits |
+| `recordings.py` | Run programs in parallel, compare each recording with its committed reference byte for byte, regenerate references on purpose |
+| `limits.py` | Judge recordings against the machine's own settings: junction velocity steps, forward/reverse time symmetry, abrupt stops and starts, executed against planned direction; compare the result with the firmware's known list |
+| `sanitizers.py` | Collect address and undefined-behaviour sanitizer reports from a run and compare them with the known set for the reviewed compiler |
+
+`python3 check/ci.py --jobs 4` from anywhere inside the firmware repository runs everything.
 
 ## bench/: step pulses from a real board
 
