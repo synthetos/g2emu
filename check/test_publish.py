@@ -40,7 +40,7 @@ class PublishTests(unittest.TestCase):
                 image = store.put(render([dict(hz=100000,end=100,runs=['after'])], 'one', [0,100]))
                 summary = dict(schema=1, repository='owner/repo', profile=dict(dda_hz=100000), programs=[
                     dict(program='feature/a | [x]', status='changed', pack=key, image=image, first_difference=dict(record=1,tick=1000))])
-                result = publish.publish(summary, store, f'http://127.0.0.1:{server.server_port}', 'test-token', '42-2')
+                result = publish.publish(summary, store, f'http://127.0.0.1:{server.server_port}', 'test-token', '42-2', workers=1)
                 self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+leaf, '/o/sha256/'+key, '/o/sha256/'+image, '/runs/owner/repo/42-2'])
                 self.assertEqual(digest(gzip.decompress(received[0][1])), leaf)
                 self.assertEqual(json.loads(received[3][1]), summary)

@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
 """Publish verified view packs and a deterministic run summary; never changes gate verdicts."""
+from concurrent.futures import ThreadPoolExecutor
+from publish_identity import Identity
 import argparse
 import gzip
 import json
@@ -75,7 +77,9 @@ def markdown(items, summary=None):
     return '| Result | Viewer |\n|---|---|\n' + ''.join(f'| {escape(label)} | [open]({url}) |\n' for label, url in items)
 
 
-def publish(summary, store, address, token, run_id):
+def publish(summary, store, address, token, run_id, *, audience=None, workers=8):
+    if type(workers) is not int or not 1 <= workers <= 32:
+        raise ValueError('upload workers must be between 1 and 32')
     base = origin(address)
     repo = identifiers(summary, run_id)
     if summary.get('schema') != 1 or 'verified' in summary:
@@ -83,31 +87,29 @@ def publish(summary, store, address, token, run_id):
     data = canonical(summary)
     if len(data) > MAX_SUMMARY_BYTES:
         raise ValueError('summary exceeds 256 KiB')
-    if not token or any(c in token for c in '\r\n'):
-        raise ValueError('invalid identity token')
-    opener = build_opener(NoRedirect())
-    def put(path, body, content_type):
-        # A client name of our own: the service's front end refuses the library's default one.
-        request = Request(base+path, data=body, method='PUT', headers={
-            'User-Agent': 'g2emu-publish/1',
-            'Authorization': 'Bearer '+token, 'Content-Type': content_type})
-        # Expiry can race renewal. Retry only object PUTs, using the same staged bytes.
-        attempts = 2 if path.startswith('/o/sha256/') else 1
-        for attempt in range(attempts):
+    identity = Identity(token, audience)
+    def request(path, body, content_type, method='PUT'):
+        credential=identity.get(); refreshed=False; retried=False
+        while True:
+            req=Request(base+path,data=body,method=method,headers={
+                'User-Agent':'g2emu-publish/1','Authorization':'Bearer '+credential,'Content-Type':content_type})
             try:
-                with opener.open(request, timeout=60) as response:
-                    if not 200 <= response.status < 300:
-                        raise ValueError('upload rejected')
-                    # A 200 renewal (renewed:true) is successful storage too.
-                    return
+                response=build_opener(NoRedirect()).open(req,timeout=60)
+                if not 200 <= response.status < 300:
+                    response.close(); raise ValueError('upload rejected')
+                return response
             except HTTPError as error:
-                code = error.code
-                error.close()
-                if code == 503 and attempt + 1 < attempts:
-                    continue
+                code=error.code;error.close()
+                if code==401 and audience and not refreshed:
+                    credential=identity.get(rejected=credential);refreshed=True;continue
+                if code==503 and method=='PUT' and path.startswith('/o/sha256/') and not retried:
+                    credential=identity.get();retried=True;continue
                 raise ValueError(f'upload rejected: HTTP {code}') from None
             except URLError:
                 raise ValueError('upload connection failed') from None
+    def put(path, body, content_type):
+        # Includes successful existing and renewed:true responses.
+        with request(path,body,content_type): pass
     roots = sorted({valid_hash(p[field]) for p in summary['programs'] for field in ('pack', 'trace') if p.get(field)})
     if summary.get('simulation', {}).get('overlay'):
         roots = sorted(set(roots) | {valid_hash(summary['simulation']['overlay'])})
@@ -150,26 +152,27 @@ def publish(summary, store, address, token, run_id):
         ordered = sorted({key for key, _, _ in planned})
         for offset in range(0, len(ordered), 128):
             batch = ordered[offset:offset+128]
-            request = Request(base+'/objects/present', data=canonical({'sha256': batch}), method='POST', headers={
-                'User-Agent': 'g2emu-publish/1', 'Authorization': 'Bearer '+token, 'Content-Type': 'application/json'})
-            try:
-                with opener.open(request, timeout=60) as response:
-                    if response.status != 200: raise ValueError('presence check rejected')
-                    raw = response.read(16385)
-                    if len(raw) > 16384: raise ValueError('presence response too large')
-                    answer = json.loads(raw)
-            except HTTPError as error:
-                code=error.code; error.close(); raise ValueError(f'presence check rejected: HTTP {code}') from None
-            except URLError: raise ValueError('presence connection failed') from None
+            with request('/objects/present',canonical({'sha256':batch}),'application/json','POST') as response:
+                if response.status != 200: raise ValueError('presence check rejected')
+                raw=response.read(16385)
+                if len(raw)>16384: raise ValueError('presence response too large')
+                answer=json.loads(raw)
             if not isinstance(answer, dict) or set(answer) != {'present'} or not isinstance(answer['present'], list):
                 raise ValueError('invalid presence response')
             found = answer['present']
             if any(not isinstance(key, str) or key not in batch for key in found) or len(set(found)) != len(found):
                 raise ValueError('presence response is not a unique subset of request')
             present.update(found)
-        for key, path, content_type in planned:
-            if key in present: continue
-            put('/o/sha256/'+key, path.read_bytes(), content_type)
+        missing=[item for item in planned if item[0] not in present]
+        def upload(item):
+            key,path,content_type=item
+            put('/o/sha256/'+key,path.read_bytes(),content_type)
+        # Bounded batches limit queued work after failure. Consume in stable order;
+        # the context joins in-flight requests before reporting any failure.
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for offset in range(0,len(missing),workers):
+                identity.get()
+                list(pool.map(upload,missing[offset:offset+workers]))
         put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
 
@@ -179,15 +182,17 @@ def main():
     parser.add_argument('--summary', type=Path, required=True)
     parser.add_argument('--store', type=Path, required=True)
     parser.add_argument('--service', default='')
+    parser.add_argument('--audience', help='obtain and refresh Actions identity tokens for this audience')
+    parser.add_argument('--workers',type=int,default=8,help='parallel object uploads (1–32)')
     parser.add_argument('--token-env', default='G2VIEW_ID_TOKEN')
     parser.add_argument('--run-id', default=os.environ.get('GITHUB_RUN_ID', ''))
     args = parser.parse_args()
     token = os.environ.get(args.token_env)
-    if not args.service or not token:
+    if not args.service or (not token and not args.audience):
         print('publish skipped: service address or identity token is absent; gate verdict unchanged')
         return
     value = json.loads(args.summary.read_text())
-    result = publish(value, LocalStore(args.store), args.service, token, args.run_id)
+    result = publish(value, LocalStore(args.store), args.service, token, args.run_id, audience=args.audience, workers=args.workers)
     table = markdown(result, value)
     print(table, end='')
     if os.environ.get('GITHUB_STEP_SUMMARY'):

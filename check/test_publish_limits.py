@@ -23,7 +23,7 @@ class PublishLimitTests(unittest.TestCase):
     def refuse(self, text):
         with patch('publish.build_opener') as build:
             with self.assertRaisesRegex(ValueError,text):
-                publish.publish(self.value,self.store,'https://example.test','local-test','1')
+                publish.publish(self.value,self.store,'https://example.test','local-test','1',workers=1)
             build.return_value.open.assert_not_called()
 
     def test_late_oversize_object_leaves_no_earlier_upload(self):
@@ -49,10 +49,10 @@ class PublishLimitTests(unittest.TestCase):
         self.refuse('256 KiB')
 
     def test_upload_uses_preflight_bytes_even_if_input_store_changes(self):
-        requests=[];response=MagicMock();response.__enter__.return_value.status=201
+        requests=[];response=MagicMock();response.status=201;response.__enter__.return_value=response
         def opened(request,**kwargs):
             if request.get_method() == 'POST':
-                presence=MagicMock();presence.__enter__.return_value.status=200
+                presence=MagicMock();presence.status=200;presence.__enter__.return_value=presence
                 presence.__enter__.return_value.read.return_value=b'{"present":[]}'
                 return presence
             requests.append(request)
@@ -63,7 +63,7 @@ class PublishLimitTests(unittest.TestCase):
         original=self.store.get(self.image)
         with patch('publish.build_opener') as build:
             build.return_value.open.side_effect=opened
-            publish.publish(self.value,self.store,'https://example.test','local-test','1')
+            publish.publish(self.value,self.store,'https://example.test','local-test','1',workers=1)
         self.assertEqual(len(requests),3)
         self.assertEqual(gzip.decompress(requests[1].data),original)
         self.assertEqual(digest(gzip.decompress(requests[1].data)),self.image)
