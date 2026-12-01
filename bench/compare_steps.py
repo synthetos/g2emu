@@ -8,26 +8,21 @@ A step file's tick unit is its own step clock (400000 by default; a Due-profile 
 Prints, per motor: pulse counts and net position on each side, and for the pulses both have, the time difference
 of pulse n (b minus a): maximum, where, and the value at the end (drift). Exit 0 if counts, directions and
 net positions agree, 1 otherwise; timing differences are reported, not judged."""
-import sys
-a = sys.argv[1:]; fa, fb = a[0], a[1]; a = a[2:]
-plot = None; la, lb = "a", "b"; spm = 1280.0; hza = hzb = 400000.0
-while a:
-    k = a.pop(0)
-    if k == "--plot": plot = a.pop(0)
-    elif k == "--label-a": la = a.pop(0)
-    elif k == "--label-b": lb = a.pop(0)
-    elif k == "--steps-per-mm": spm = float(a.pop(0))
-    elif k == "--hz-a": hza = float(a.pop(0))
-    elif k == "--hz-b": hzb = float(a.pop(0))
-    else: sys.exit("unknown argument " + k)
-def load(p, hz):
-    ev = []
-    for line in open(p):
-        f = line.split()
-        if len(f) == 3: ev.append((int(f[0]), int(f[1]), int(f[2])))
-    t0 = ev[0][0]; m = {}
-    for t, mo, d in ev: m.setdefault(mo, []).append(((t - t0) / hz, d))
-    return m, (ev[-1][0] - t0) / hz
+import argparse
+from common import positive, timeline
+
+p = argparse.ArgumentParser(description=__doc__)
+p.add_argument('fa'); p.add_argument('fb')
+p.add_argument('--plot'); p.add_argument('--label-a', default='a'); p.add_argument('--label-b', default='b')
+p.add_argument('--steps-per-mm', type=positive, default=1280.0)
+p.add_argument('--hz-a', type=positive, default=400000.0); p.add_argument('--hz-b', type=positive, default=400000.0)
+args = p.parse_args()
+fa, fb, plot, la, lb, spm, hza, hzb = args.fa, args.fb, args.plot, args.label_a, args.label_b, args.steps_per_mm, args.hz_a, args.hz_b
+
+def load(path, hz):
+    try: return timeline(path, hz)
+    except (OSError, ValueError) as e: p.error(str(e))
+
 A, da = load(fa, hza); B, db = load(fb, hzb)
 ok = True
 print("%s: %.6f s first to last pulse;  %s: %.6f s;  difference %.3f ms" % (la, da, lb, db, (db - da) * 1e3))
@@ -64,5 +59,8 @@ if plot:
         n = min(len(A[mo]), len(B[mo]))
         ax[1].plot(range(0, n, 4), [(B[mo][i][0] - A[mo][i][0]) * 1e3 for i in range(0, n, 4)], lw=0.8, label="motor %d" % mo)
     ax[1].set_ylabel("%s minus %s, ms" % (lb, la)); ax[1].set_xlabel("pulse number"); ax[1].legend(fontsize=8); ax[1].grid(alpha=0.3)
-    fig.tight_layout(); fig.savefig(plot, dpi=110)
-sys.exit(0 if ok else 1)
+    fig.tight_layout()
+    try:
+        with open(plot, 'xb') as output: fig.savefig(output, format='png', dpi=110)
+    except OSError as e: p.error(str(e))
+raise SystemExit(0 if ok else 1)

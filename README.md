@@ -176,14 +176,12 @@ A fix for something no program reaches yet adds a program first: a `.gcode` file
 
 ## bench/: a real board
 
-Status: working bench scripts, not yet hardened. They produced the board measurements they were written for, but
-they have no test suite, validate little of their input, and assume one analyser export layout (column N is
-channel N) and one wiring convention (direction low is positive). Check their output before relying on it.
+Status: input validation and failure handling have an offline test suite. Capture and flashing use injected hardware adapters in tests; the revised hardware paths still need a real-board check. No test opens a serial device, connects to an analyser or invokes OpenOCD. Run `python3 -m unittest discover -s bench`; the same suite runs in this repository’s bench workflow.
 
 Records the step and direction pins of a controller with a Saleae Logic analyser while sending it G-code, and
 turns the capture into the step-timeline form the simulator writes.
 
-Needs Python 3, the `logic2-automation` package, and Logic 2 running with its automation server
+Needs Python 3.11 or later, the `logic2-automation` package, and Logic 2 running with its automation server
 (`Logic --automation`). `matplotlib` is needed only for plots.
 
 ### capture.py
@@ -193,11 +191,10 @@ python3 bench/capture.py OUT_DIR SECONDS 'SETUP;LINES' 'PROGRAM;LINES'
         [--serial PATH] [--saleae-port N] [--device ID] [--rate HZ] [--threshold V] [--channels N]
 ```
 
-Sends the setup lines one at a time, starts a capture of `SECONDS`, and one second in sends the program lines.
+Starts a capture successfully before opening the serial port or sending any command, then sends setup lines one at a time. One second after setup finishes, it sends the program lines. `SECONDS` includes setup, that pause, program sending, and final position/status/build queries; too short a duration is rejected before hardware access. A conservative monotonic deadline prevents later sends after the capture budget expires.
 A `|` inside a program entry joins lines into one write so they reach the planner together. `OUT_DIR` is created
 and must not exist: a run is never overwritten. It receives `digital.csv` (every edge), `capture.sal`, and
-`run.json` (the lines sent, every reply, machine position before and after, the firmware build string, the
-capture settings).
+`run.json` (the lines sent and received chunks with host timestamps, raw replies to position/status/build queries, capture settings, and completion or failure status). Replies are not parsed into verified position/build fields. Sender errors propagate synchronously; there is no background sender left running after failure. A failed run retains its manifest and any capture artifacts already exported.
 
 The serial port defaults to `$G2EMU_SERIAL`, else the only `/dev/serial/by-id/*TinyG*` port; the analyser
 defaults to `$G2EMU_SALEAE_DEVICE`, else the only physical device.
@@ -205,12 +202,12 @@ defaults to `$G2EMU_SALEAE_DEVICE`, else the only physical device.
 ### sal2steps.py
 
 ```
-python3 bench/sal2steps.py CAPTURE_DIR [--map X=10:8,Y=9:7,Z=11:6] [--out FILE]
+python3 bench/sal2steps.py CAPTURE_DIR [--map X=10:8,Y=9:7,Z=11:6] [--out FILE] [--hz N]
 ```
 
 Writes `board.steps`: one line per step pulse, `tick motor dir`, at 400 kHz ticks, with tick 0 at the start of
-the capture. `--map` gives each motor's step channel and direction channel. Direction low counts as positive.
-`board.steps.json` beside it records the source file's checksum, the map, pulse counts and net position.
+the capture. This quantizes analyser timestamps to the selected clock (400 kHz by default); it does not preserve full analyser resolution. `--hz` selects a different clock, and collapsed same-motor pulse ticks are rejected. `--map` gives each motor's step channel and direction channel. Direction low counts as positive.
+`board.steps.json` beside it records the source file's streamed checksum, the map, pulse counts and net position. Both outputs use exclusive creation: existing files, symlinks and source aliases are rejected. Failed conversion removes its partial outputs. CSV readers resolve `Channel N` headers, so reordered or subset exports work when every requested channel is present. Malformed rows, non-binary levels, non-finite or non-increasing timestamps, and missing channels fail loudly.
 
 ### compare_steps.py
 
@@ -223,16 +220,22 @@ Aligns the two timelines on their first pulse and prints, per motor: pulse count
 pulses differ in direction, the largest pulse-time difference, a fitted clock ratio between the two sides, and
 what remains after that fit. Exit status 0 when counts, directions and net positions agree; timing differences
 are reported, not judged. A timeline's tick unit is the step clock of whatever produced it: 400 kHz by default,
-100 kHz for a simulator built with Arduino Due timing, so give `--hz-a 100000` for such a file.
+100 kHz for a simulator built with Arduino Due timing, so give `--hz-a 100000` for such a file. Rates and scales must be finite and positive. Malformed rows, invalid directions, negative/decreasing ticks and duplicate ticks on one motor are errors (exit 2). Two empty timelines agree; an empty and a nonempty timeline do not. Plot output is created exclusively.
 
 ### Smaller tools
 
 ```
 python3 bench/count.py    CAPTURE_DIR STEP_CHANNEL DIR_CHANNEL        # forward, reverse and net pulses
-python3 bench/segments.py CAPTURE_DIR [STEPS_PER_MM] [X=10:8,Y=9:7]   # runs of pulses with entry, exit and peak speed
-python3 bench/rate.py     CAPTURE_DIR STEP_CHANNEL [STEPS_PER_MM]     # speed around the largest change
-bench/flash_due.sh IMAGE.bin                                          # Arduino Due through a J-Link with OpenOCD
+python3 bench/segments.py CAPTURE_DIR [STEPS_PER_MM] [X=10:8,Y=9:7] [--gap SECONDS] # runs of pulses with entry, exit and peak speed
+python3 bench/rate.py     CAPTURE_DIR STEP_CHANNEL [STEPS_PER_MM] [--out FILE] # speed around the largest change
+bench/flash_due.sh IMAGE.bin [--probe JLINK_SERIAL] [--serial PATH]     # Arduino Due through a J-Link with OpenOCD
 ```
+
+Pulse runs are grouped independently per motor and direction, then displayed in time order. By default a pause does not split a same-direction run; `--gap` makes that policy explicit. A single pulse has no speed estimate. `rate.py` reports insufficient data for short captures and writes `feed_profile.json` (or `--out`) exclusively. The shared steps/mm argument applies to every displayed axis; use separate invocations for axes with different scales.
+
+The default channel map is the Due/gShield bench wiring X=10:8, Y=9:7, Z=11:6, not a universal pinout. Serial defaults to 115200 baud; analyser defaults are server port 10430, 16 digital channels, 12.5 MHz and 3.3 V. Select values appropriate to the connected equipment. Direction-low-positive is the explicit interpretation throughout these tools.
+
+`flash_due.sh` delegates to `flash_due.py`. It is **Arduino Due only**: it writes and verifies flash at 0x00080000, sets the Due boot-from-flash GPNVM bit, resets, then waits for USB. It is not a general board flasher. OpenOCD failure or timeout returns nonzero even if a serial port already exists. Use `--probe` to select a J-Link when more than one may be connected; `--serial` selects the expected controller port. Without it, exactly one matching TinyG USB port must appear. Image paths are quoted as Tcl arguments. Tests inject the subprocess runner and USB lookup; they do not execute these commands.
 
 ### Example: board against simulation
 

@@ -1,23 +1,38 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
-"""Step rate over time on one channel of a Saleae digital.csv. usage: rate.py <dir> <ch> [steps_per_mm]"""
-import csv, sys
-d, ch, spm = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 1280.0
-rows = csv.reader(open(d + "/digital.csv")); next(rows)
-prev = None; t = []
-for r in rows:
-    v = r[1 + ch]
-    if prev == "0" and v == "1": t.append(float(r[0]))
-    prev = v
-print("pulses", len(t), "first", round(t[0], 6), "last", round(t[-1], 6), "duration", round(t[-1] - t[0], 6))
-feed = [60.0 / ((t[i + 1] - t[i]) * spm) for i in range(len(t) - 1)]      # mm/min from each pulse interval
-# largest change of feed between consecutive intervals, smoothed over 8 intervals to ignore the DDA's one-tick jitter
-W = 8
-sm = [(t[i + W // 2], 60.0 * W / ((t[i + W] - t[i]) * spm)) for i in range(0, len(t) - W)]
-best = max(range(len(sm) - W), key=lambda i: abs(sm[i + W][1] - sm[i][1]))
-print("largest change over %d pulses: %.1f -> %.1f mm/min at t=%.6f s (pulse %d)" % (W, sm[best][1], sm[best + W][1], sm[best][0], best))
-for k in range(best - 12, best + 28, 2):
-    print("  pulse %6d  t=%.6f  dt=%.2f us  feed=%.1f" % (k, t[k], (t[k + 1] - t[k]) * 1e6, feed[k]))
-json_out = [(round(a, 7), round(b, 2)) for a, b in sm[::64]]
-import json; json.dump(json_out, open(d + "/feed_profile.json", "w"))
+"""Step rate from a named CSV channel; short captures report no smoothed comparison."""
+import argparse
+import json
+from pathlib import Path
+from common import channel, digital_rows, positive
+
+
+def profile(times, scale, width=8):
+    return [(times[i+width//2],60*width/((times[i+width]-times[i])*scale)) for i in range(len(times)-width)]
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('directory',type=Path); p.add_argument('channel',type=channel)
+    p.add_argument('steps_per_mm',type=positive,nargs='?',default=1280.)
+    p.add_argument('--out',type=Path)
+    a=p.parse_args(); times=[]; previous=None
+    try:
+        for t,values in digital_rows(a.directory/'digital.csv',{a.channel}):
+            if previous==0 and values[a.channel]==1: times.append(t)
+            previous=values[a.channel]
+        sm=profile(times,a.steps_per_mm); width=8
+        print('pulses',len(times),'first',times[0] if times else None,'last',times[-1] if times else None)
+        if len(sm)>width:
+            best=max(range(len(sm)-width),key=lambda i:abs(sm[i+width][1]-sm[i][1]))
+            print(f'largest change over {width} pulses:',sm[best], '->',sm[best+width])
+            for k in range(max(0,best-12),min(len(times)-1,best+28),2):
+                delta=times[k+1]-times[k]
+                print('pulse',k,'t',times[k],'dt_us',delta*1e6,'feed',60/(delta*a.steps_per_mm))
+        else: print('insufficient pulses for an eight-interval change comparison')
+        with open(a.out or a.directory/'feed_profile.json','x') as out: json.dump(sm[::64],out)
+    except (OSError,ValueError) as e: p.error(str(e))
+
+
+if __name__ == '__main__': main()
