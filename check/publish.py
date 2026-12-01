@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -17,6 +18,12 @@ from store import LocalStore, canonical, valid_hash
 from viewpack_lod import object_keys
 from run_display import difference_window, facts_table
 from preview import validate_image
+
+
+MAX_OBJECT_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_BYTES = 128 * 1024
+MAX_IMAGE_EXPANDED = 512 * 1024
+MAX_SUMMARY_BYTES = 256 * 1024
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -74,7 +81,7 @@ def publish(summary, store, address, token, run_id):
     if summary.get('schema') != 1 or 'verified' in summary:
         raise ValueError('unsupported summary or writer-supplied verified identity')
     data = canonical(summary)
-    if len(data) > 256 * 1024:
+    if len(data) > MAX_SUMMARY_BYTES:
         raise ValueError('summary exceeds 256 KiB')
     if not token or any(c in token for c in '\r\n'):
         raise ValueError('invalid identity token')
@@ -108,16 +115,26 @@ def publish(summary, store, address, token, run_id):
     for key in roots:
         visit(key)
     images = sorted({valid_hash(p['image']) for p in summary['programs'] if p.get('image')})
-    for key in images:
-        validate_image(store.get(key))
-    # Validate every local object before performing any network writes.
-    for key in keys:
-        store.get(key)
-    for key in keys:
-        put('/o/sha256/'+key, gzip.compress(store.get(key), compresslevel=9, mtime=0), 'application/gzip')
-    for key in images:
-        put('/o/sha256/'+key, gzip.compress(store.get(key), compresslevel=9, mtime=0), 'image/svg+xml')
-    put('/runs/'+repo+'/'+run_id, data, 'application/json')
+    # Stage the exact validated bytes before the first PUT. Reading the mutable
+    # input store again during upload could undo preflight checks after a partial run.
+    with tempfile.TemporaryDirectory(prefix='g2view-upload-') as directory:
+        planned = []
+        for key, image in [(key, False) for key in keys] + [(key, True) for key in images]:
+            raw = store.get(key)
+            if image:
+                if len(raw) > MAX_IMAGE_EXPANDED:
+                    raise ValueError('picture exceeds 512 KiB expanded')
+                validate_image(raw)
+            compressed = gzip.compress(raw, compresslevel=9, mtime=0)
+            limit = MAX_IMAGE_BYTES if image else MAX_OBJECT_BYTES
+            if len(compressed) > limit:
+                raise ValueError('picture exceeds 128 KiB compressed' if image else 'object exceeds 8 MiB compressed')
+            path = Path(directory) / key
+            path.write_bytes(compressed)
+            planned.append((key, path, 'image/svg+xml' if image else 'application/gzip'))
+        for key, path, content_type in planned:
+            put('/o/sha256/'+key, path.read_bytes(), content_type)
+        put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
 
 

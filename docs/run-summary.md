@@ -50,8 +50,8 @@ produce `pack: null` with a bounded failure reason. For an added program, the ne
 text can also be run on the base build; see [the base-probe proposal](added-before-proposal.md).
 A successful probe supplies a measured before side and first difference, while the
 status stays `added`. An unavailable probe preserves the after-only result.
-Symmetry-only limit probes outside the corpus currently have facts but no pack; their
-forward/reverse capture mapping needs an explicit simulator-side contract.
+Symmetry-only limit probes outside the corpus appear separately in `limit_only`,
+with gate status and violation evidence; no corpus capture or failed program is invented.
 
 ```sh
 python3 sim/tools/check/summary.py \
@@ -239,3 +239,32 @@ repository (not a mirror), resolving the named release tag:
 
 Both patches use those full commit IDs. This verifies origin/tag correspondence, not a
 source-code audit of the actions; repeat the origin checks before applying the patches.
+
+## Limit-only results and service bounds
+
+Synthetic symmetry paths come from `limits_time.CASES`, not one corpus file. Their
+observations are now in an optional top-level `limit_only` list instead of fake
+program rows. Corpus `totals` describe only `programs`; limit-only gate failures are
+shown explicitly in the shared report/Markdown section. Full proposed service shape:
+[report contract additions](report-contract-additions.md). The service must accept
+this field before tools that emit it are deployed.
+
+PR title, URL, author, body and all emitted failure reasons are bounded in UTF-16
+code units, matching JavaScript validation. Supplementary characters are never split
+in half. The source program names and numeric evidence are validated identifiers and
+measurements, not text that may be silently shortened.
+
+Before its first network write, `publish.py` checks the summary's 256 KiB request
+limit and stages the exact gzip bytes for every referenced object/image. Objects may
+be at most 8 MiB compressed; images at most 128 KiB compressed and 512 KiB expanded
+(the SVG allowlist remains stricter at 60,000 expanded bytes). An oversized late
+object cannot leave earlier objects uploaded. Staging uses temporary disk space up
+to the total compressed upload size and is removed on success or failure. It prevents
+input-store changes during upload from replacing the preflighted bytes.
+
+This is local preflight, not a multi-object storage transaction. Network/storage/auth
+failures or other server schema failures can still leave partial uploads; the run
+summary is uploaded last. Worker-side verified-stamp overhead is also not known from
+an arbitrary uploader credential, so keep generated summaries comfortably below the
+request cap. The actual real comparison is well below it. The new fields in this
+branch must be coordinated with the service's closed schema before publication.

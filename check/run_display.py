@@ -2,6 +2,7 @@
 # Copyright (c) 2026 Riley Porter
 """Shared measured windows and Markdown facts for run summaries and publication."""
 import html
+import json
 
 
 def difference_window(program, hz, end=None):
@@ -60,4 +61,13 @@ def facts_table(summary, urls=None):
         if urls is not None:
             row.append('[open](' + urls[p['program']] + ')')
         result += '| ' + ' | '.join(row) + ' |\n'
+    if summary.get('limit_only'):
+        failed = sum(p['status'] == 'failed' for p in summary['limit_only'])
+        result += f'\nLimit-only results: **{failed} failed** (gate status; separate from corpus totals).\n\n'
+        result += '| Probe | Gate | Current violations | Added | Removed | Failure |\n|---|---|---|---|---|---|\n'
+        for p in summary['limit_only']:
+            values = [p['program'], p['status'], json.dumps(p['violations'], sort_keys=True),
+                      json.dumps(p['violations_added'], sort_keys=True), json.dumps(p['violations_removed'], sort_keys=True),
+                      p.get('failure', {}).get('reason', '')]
+            result += '| ' + ' | '.join(cell(v) for v in values) + ' |\n'
     return result
