@@ -63,7 +63,7 @@
        - name: Retain captures and reports
          if: always()
          uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-@@ -93,3 +140,66 @@
+@@ -93,3 +140,85 @@
              sim/build/sanitizers/
              sim/build/sanitizers-report.json
            retention-days: 7
@@ -73,17 +73,21 @@
 +    if: always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 10
++    concurrency:
++      group: motion-comment-${{ github.repository }}-${{ github.event.pull_request.number || github.run_id }}
++      cancel-in-progress: false
 +    continue-on-error: true
 +    permissions:
 +      contents: read
 +      id-token: write
++      pull-requests: write
 +    steps:
 +      # No checkout or execution of the tested firmware/artifact in this job.
 +      # This pin must be public before applying the proposed workflow.
 +      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 +        with:
 +          repository: synthetos/g2emu
-+          ref: df08d5bf82dafe63f2f39ad84ea09878df11f347
++          ref: 0ca8ef0183f07f664a53627e5cb0beada542d4b9
 +          path: publisher
 +          persist-credentials: false
 +      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -130,10 +134,25 @@
 +                          '--summary', 'inputs/run-summary.json', '--store', 'inputs/view-objects',
 +                          '--service', service, '--run-id', run_id], env=child_env, check=True)
 +          PYPUBLISH
++
++      - name: Update motion pull request comment
++        if: always() && github.event_name == 'pull_request'
++        env:
++          GH_TOKEN: ${{ github.token }}
++          GITHUB_REPOSITORY: ${{ github.repository }}
++          G2VIEW_PR_NUMBER: ${{ github.event.pull_request.number }}
++          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
++        run: |
++          if test -f inputs/run-summary.json; then
++            python3 publisher/check/comment.py --summary inputs/run-summary.json \
++              --service "$VIEW_SERVICE" --run-id "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
++          else
++            echo 'Comment unavailable: regression produced no summary'
++          fi
 diff --git a/sim/tools b/sim/tools
-index c020aec..df08d5b 160000
+index c020aec..0ca8ef0 160000
 --- a/sim/tools
 +++ b/sim/tools
 @@ -1 +1 @@
 -Subproject commit c020aec2ebc54cdcd8e8832268c9504ae515ae78
-+Subproject commit df08d5bf82dafe63f2f39ad84ea09878df11f347
++Subproject commit 0ca8ef0183f07f664a53627e5cb0beada542d4b9

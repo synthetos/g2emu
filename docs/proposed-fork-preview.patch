@@ -1,0 +1,131 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Riley Porter
+--- a/.github/workflows/sim.yml
++++ b/.github/workflows/sim.yml
+@@ -81,8 +81,8 @@
+             --store sim/build/view-objects --out sim/build/run-summary.json --lod \
+             --repository "$RUN_REPOSITORY" --commit "$RUN_COMMIT" \
+             --base-commit "$(git -C ../motion-base rev-parse HEAD)" --event "$GITHUB_EVENT_PATH"
+-      - name: Retain publisher inputs (same-repository runs only)
+-        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
++      - name: Retain publisher inputs (untrusted data for fork follow-up)
++        if: always()
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+         with:
+           name: motion-view-inputs
+--- /dev/null
++++ b/.github/workflows/motion-fork-preview.yml
+@@ -0,0 +1,113 @@
++# SPDX-License-Identifier: GPL-2.0-only
++# Copyright (c) 2026 Riley Porter
++name: motion-fork-preview
++on:
++  workflow_run:
++    workflows: [g2core-sim]
++    types: [completed]
++permissions: {}
++# Disabled until the owner reviews the preview-only Worker policy and artifact risks.
++jobs:
++  preview:
++    if: vars.G2VIEW_FORK_PREVIEWS_ENABLED == 'true' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name != github.repository
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
++    concurrency:
++      group: motion-comment-${{ github.repository }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
++      cancel-in-progress: false
++    permissions:
++      contents: read
++      actions: read
++      id-token: write
++      pull-requests: write
++    env:
++      SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
++      SOURCE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
++    steps:
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
++        with:
++          repository: synthetos/g2emu
++          ref: 0ca8ef0183f07f664a53627e5cb0beada542d4b9
++          path: publisher
++          persist-credentials: false
++      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
++        with:
++          name: motion-view-inputs
++          path: inputs
++          run-id: ${{ github.event.workflow_run.id }}
++          repository: ${{ github.repository }}
++          github-token: ${{ github.token }}
++      - name: Verify source and every artifact object
++        id: verify
++        env:
++          GH_TOKEN: ${{ github.token }}
++        run: |
++          python3 - <<'PYASSOC'
++          import json, os
++          from pathlib import Path
++          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
++          associated = event['workflow_run']['pull_requests']
++          if len(associated) != 1 or type(associated[0]['number']) is not int:
++              raise SystemExit('ambiguous pull request association')
++          with open(os.environ['GITHUB_ENV'], 'a') as out:
++              out.write('G2VIEW_PR_NUMBER=' + str(associated[0]['number']) + '\n')
++          PYASSOC
++          # The number comes from GitHub's event, never from the artifact.
++          number=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["workflow_run"]["pull_requests"][0]["number"])')
++          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > trusted-pr.json
++          python3 publisher/check/fork_report.py --event "$GITHUB_EVENT_PATH" \
++            --pr trusted-pr.json --inputs inputs
++      - name: Publish packs and summary
++        if: steps.verify.outcome == 'success'
++        env:
++          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
++          VIEW_AUDIENCE: ${{ vars.G2VIEW_AUDIENCE }}
++        run: |
++          python3 - <<'PYPUBLISH'
++          import json, os, subprocess, sys
++          from pathlib import Path
++          from urllib.parse import urlencode
++          from urllib.request import Request, urlopen
++          sys.path.insert(0, 'publisher/check')
++          from publish import origin
++          service = os.environ.get('VIEW_SERVICE', '')
++          if not service:
++              print('publish skipped: G2VIEW_SERVICE is not configured')
++              raise SystemExit(0)
++          service = origin(service)
++          if not Path('inputs/run-summary.json').is_file():
++              print('publish skipped: run summary unavailable; consult regression job')
++              raise SystemExit(0)
++          request_url = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
++          request_token = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
++          if not request_url or not request_token:
++              print('publish skipped: no identity token capability')
++              raise SystemExit(0)
++          audience = os.environ.get('VIEW_AUDIENCE') or service
++          request = Request(request_url + '&' + urlencode({'audience': audience}),
++                            headers={'Authorization': 'Bearer ' + request_token})
++          with urlopen(request, timeout=30) as response:
++              token = json.load(response)['value']
++          if not isinstance(token, str) or '\n' in token or '\r' in token:
++              raise SystemExit('invalid identity token response')
++          print('::add-mask::' + token, flush=True)
++          child_env = dict(os.environ, G2VIEW_ID_TOKEN=token)
++          run_id = os.environ['SOURCE_RUN_ID'] + '-' + os.environ['SOURCE_RUN_ATTEMPT']
++          subprocess.run([sys.executable, 'publisher/check/publish.py',
++                          '--summary', 'inputs/run-summary.json', '--store', 'inputs/view-objects',
++                          '--service', service, '--run-id', run_id], env=child_env, check=True)
++          PYPUBLISH
++
++      - name: Update motion pull request comment
++        if: always() && steps.verify.outcome == 'success'
++        env:
++          GH_TOKEN: ${{ github.token }}
++          GITHUB_REPOSITORY: ${{ github.repository }}
++          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
++        run: |
++          if test -f inputs/run-summary.json; then
++            python3 publisher/check/comment.py --summary inputs/run-summary.json \
++              --service "$VIEW_SERVICE" --run-id "$SOURCE_RUN_ID-$SOURCE_RUN_ATTEMPT"
++          else
++            echo 'Comment unavailable: regression produced no summary'
++          fi
