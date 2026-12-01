@@ -40,7 +40,7 @@ class ReportFixTests(unittest.TestCase):
         self.assertEqual([p['program'] for p in s['programs']], ['one'])
         self.assertEqual(s['limit_only'],[dict(program='short_collinear_stop',status='passed',violations=[],violations_added=[],violations_removed=[self.probe])])
         self.assertIn('short_collinear_stop', summary.local_markdown(s))
-        self.assertIn('reverse', summary.local_markdown(s))
+        self.assertIn('| short_collinear_stop | passed | 0 | 0 | 1 |', summary.local_markdown(s))
 
     def test_unexpected_synthetic_violation_remains_visible_and_failed(self):
         self.write('report',dict(version=1,violations=[self.probe]))

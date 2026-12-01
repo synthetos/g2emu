@@ -33,6 +33,6 @@ class RunDisplayTests(unittest.TestCase):
         self.assertIn('| no |',facts_table(value))
         p['before']=None
         self.assertIn('— → 10',facts_table(value))
-        self.assertIn('| — |',facts_table(value))
+        self.assertNotIn('Final steps equal',facts_table(value))
         p['before'],p['after']=p['after'],None
         self.assertIn('10 → —',facts_table(value))

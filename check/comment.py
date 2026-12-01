@@ -18,14 +18,19 @@ MARKER='<!-- g2emu-motion-summary -->'
 
 
 def body(summary, service, run_id, contributor=False):
-    addresses=dict(links(summary,run_id,service)[1:]) if service else None
+    items=links(summary,run_id,service) if service else None
+    addresses=dict(items[1:]) if items else None
     notice='Measurements were produced by the contributor’s run and were not re-run by the base repository.\n\n' if contributor else ''
-    text=MARKER+'\n'+notice+facts_table(summary,addresses)+'\n'
+    text=MARKER+'\n'+facts_table(summary,addresses,items[0][1] if items else None)
+    if notice:
+        first, rest = text.split('\n', 2)[1:]
+        text=MARKER+'\n'+first+'\n\n'+notice+rest
     pictures=0
     for p in summary['programs']:
         if p['status']=='unchanged': continue
         name=program_name(p['program'])
         if not service: continue
+        if not text.endswith('\n\n'): text+='\n'
         if p.get('image') and pictures<12:
             key=valid_hash(p['image'])
             text+=f'[![{name}]({origin(service)}/i/sha256/{key}.svg)]({addresses[name]})\n\n'

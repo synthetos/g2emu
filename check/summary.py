@@ -310,9 +310,7 @@ def generate(args):
 
 
 def local_markdown(value):
-    totals = value['totals']
-    return (f"Motion results: {totals['programs']} programs, {totals['changed']} changed, {totals['failed']} failed.\n\n"
-            + facts_table(value))
+    return facts_table(value)
 
 
 def main():

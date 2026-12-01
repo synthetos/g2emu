@@ -69,7 +69,7 @@ def links(summary, run_id, address):
 
 def markdown(items, summary=None):
     if summary is not None:
-        return f"[Open run]({items[0][1]})\n\n" + facts_table(summary, dict(items[1:]))
+        return facts_table(summary, dict(items[1:]), items[0][1])
     def escape(value):
         return str(value).replace('\\', '\\\\').replace('|', '\\|').replace('[', '\\[').replace(']', '\\]').replace('<', '&lt;').replace('>', '&gt;').replace('\r', ' ').replace('\n', ' ')
     return '| Result | Viewer |\n|---|---|\n' + ''.join(f'| {escape(label)} | [open]({url}) |\n' for label, url in items)
