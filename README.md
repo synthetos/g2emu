@@ -9,8 +9,9 @@ Test tools for g2core-family motion controllers that do not depend on one firmwa
 - **`bench/`** records step pulses from a real board with a logic analyser and compares them, pulse for pulse,
   with a simulation or with another capture.
 
-Planned, not here yet: **`emu/`**, a runner for firmware images on an emulated Cortex-M processor (QEMU), so the
-same programs can be run through the code compiled for the real target.
+**[`emu/`](emu/README.md)** runs an ARM build of a simulator on an emulated Cortex-M
+processor (QEMU). It includes a generic M7 runtime, capture/replay runner and self-test;
+firmware-specific ARM integration is a separate stage.
 
 A firmware repository keeps what is specific to it: the build that compiles it for a PC, its test programs, its
 expected recordings and its lists of known violations. It takes this repository as a submodule for the tools.
