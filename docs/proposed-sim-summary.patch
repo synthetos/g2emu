@@ -83,7 +83,7 @@
 +      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 +        with:
 +          repository: synthetos/g2emu
-+          ref: 73fdfb50c9ad8ae4f5de2db04d23c3cab7ff414f
++          ref: df08d5bf82dafe63f2f39ad84ea09878df11f347
 +          path: publisher
 +          persist-credentials: false
 +      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -131,9 +131,9 @@
 +                          '--service', service, '--run-id', run_id], env=child_env, check=True)
 +          PYPUBLISH
 diff --git a/sim/tools b/sim/tools
-index c020aec..73fdfb5 160000
+index c020aec..df08d5b 160000
 --- a/sim/tools
 +++ b/sim/tools
 @@ -1 +1 @@
 -Subproject commit c020aec2ebc54cdcd8e8832268c9504ae515ae78
-+Subproject commit 73fdfb50c9ad8ae4f5de2db04d23c3cab7ff414f
++Subproject commit df08d5bf82dafe63f2f39ad84ea09878df11f347
