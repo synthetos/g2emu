@@ -1,3 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!-- Copyright (c) 2026 Riley Porter -->
 # g2emu
 
 Test tools for g2core-family motion controllers that do not depend on one firmware version:
@@ -56,8 +58,11 @@ The tools work on one directory in the firmware repository, here called the simu
 | `scripts/` | the firmware's own simulator tests |
 | `build/` | build output and the results of a run (not committed) |
 
-The tools find it by walking up from their own location to the first directory that has `corpus/` and
-`recordings/`, which is the case when this repository is a submodule inside it.
+The tools find it from their own resolved location, independent of the working directory.
+Exactly one ancestor must contain `corpus/` and `recordings/`, and it must also have a `Makefile`.
+If multiple ancestors qualify, select one explicitly with `G2EMU_SIM_ROOT`; incomplete roots fail
+with an instruction. A symlink to a whole checkout resolves to its real directory. A tools-only
+symlink to a standalone checkout requires `G2EMU_SIM_ROOT`.
 
 ## check/ci.py: the whole recipe
 
@@ -128,9 +133,11 @@ What is checked:
 |---|---|
 | A | At a junction between two moves, no axis changes velocity by more than `(sqrt(3)/10) * T^2 * J` for that axis's jerk `J` and the junction integration time `T` |
 | B | The same path takes the same time forwards and backwards |
-| C | Motion does not start or stop abruptly, except where the program asks for it |
+| C | Abrupt starts and stops are reported; intentional stops are listed with their cause |
 | D | The direction of the steps actually taken agrees with the planner's direction for the block |
-| I | Reported, not judged: a limit setting changed while motion was in progress |
+| I | Indeterminate: a limit setting changed while motion was in progress; the entry must be listed in the known set |
+
+Check B runs only when `--sim` is supplied, because it generates and executes mirrored paths.
 
 Each violation is compared with `--known`. A violation that is not listed, a listed one whose numbers changed,
 and a listed one that no longer occurs all fail, so the list always matches the firmware exactly. `--report`
@@ -155,12 +162,13 @@ version that cannot be read is an error.
 A fix that changes how the machine moves carries its evidence in the same commit:
 
 ```sh
-python3 sim/tools/check/recordings.py regen --jobs 4      # rewrite the references that changed
+python3 sim/tools/check/recordings.py regen --jobs 4 --output sim/build/ci/recordings
+# Use the same captures directory that the following limits stage reads.
 git diff --stat sim/recordings                            # exactly which programs moved differently
 python3 sim/tools/check/ci.py limits                      # lists entries that are now stale or new
 ```
 
-Then edit `limits-known.json` by hand: remove the violations the fix clears, and explain any that changed. The
+From the firmware repository root, edit `sim/limits-known.json` by hand: remove the violations the fix clears, and explain any that changed. The
 tools never edit that list themselves. Run `ci.py` again; it must pass.
 
 A fix for something no program reaches yet adds a program first: a `.gcode` file in `corpus/`, its recording from
