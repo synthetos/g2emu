@@ -3,7 +3,7 @@
 # Cortex-M simulator runner
 
 This runs an **ARM build of a host-style simulator**, not a production board image.
-Stage one supports `mps2-an500` / Cortex-M7. The runtime contains no firmware symbols,
+Supported machines are `mps2-an500` / Cortex-M7 and `mps2-an385` / Cortex-M3. The runtime contains no firmware symbols,
 pins, scheduler or motion constants. The firmware owns its ARM source list, math wraps,
 arithmetic flags, timing profile and recording format. Nothing here flashes hardware.
 
@@ -104,3 +104,19 @@ Specifications used: [QEMU MPS2 machines](https://www.qemu.org/docs/master/syste
 [Arm semihosting ABI](https://github.com/ARM-software/abi-aa/blob/main/semihosting/semihosting.rst).
 The firmware-owned strict comparison, board-flags reports, M3 support and scheduled/manual
 workflow are subsequent integration stages. No pull-request workflow is added here.
+
+### Cortex-M3 runtime
+
+`mps2-an385` / `cortex-m3` is also supported, with software floating point and its
+own SRAM linker layout. The startup's FPU enable is compiled only when the selected
+CPU has an FPU. CPU/ABI selection does not choose a firmware timing profile.
+Run the same initialization, arguments, file I/O, fault, exit and timeout tests with:
+
+```sh
+python3 emu/selftest.py --cpu cortex-m3 --cc "$HOME/opt/arm-gnu-toolchain-13.2.Rel1-x86_64-arm-none-eabi/bin/arm-none-eabi-gcc" --output NEW_M3_SELFTEST_DIR
+```
+
+The machine's executable SRAM at zero and data SRAM at 0x20000000 each provide
+4 MiB, as in the AN500 layout. These are QEMU MPS2 layouts, not a physical board's
+memory map. The firmware adapter must compile all its objects for the selected CPU
+and supply the matching manifest and profile.

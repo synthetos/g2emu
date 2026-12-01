@@ -24,12 +24,15 @@ def main():
     parser.add_argument("--cc", required=True, help="installed arm-none-eabi-gcc path")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--qemu", default="qemu-system-arm")
+    parser.add_argument("--cpu", choices=["cortex-m7", "cortex-m3"], default="cortex-m7")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     cc = str(Path(args.cc).resolve())
     cxx = cc.removesuffix("gcc") + "g++"
-    flags = ["-mcpu=cortex-m7", "-mthumb", "-mfloat-abi=hard", "-mfpu=fpv5-d16", "-O2",
+    machine = "mps2-an500" if args.cpu == "cortex-m7" else "mps2-an385"
+    abi_flags = ["-mcpu=" + args.cpu, "-mthumb"] + (["-mfloat-abi=hard", "-mfpu=fpv5-d16"] if args.cpu == "cortex-m7" else ["-mfloat-abi=soft"])
+    flags = [*abi_flags, "-O2",
              "-ffp-contract=off", "-fno-fast-math", "-ffunction-sections", "-fdata-sections",
              "-Wall", "-Wextra", "-Werror", "-DEMU_SELFTEST_POISON=1"]
     objects, commands = [], []
@@ -41,15 +44,15 @@ def main():
         subprocess.run(command, check=True)
         objects.append(str(obj)); commands.append(command)
     elf = out / "selftest.elf"
-    link = ["-nostartfiles", "-T", str(ROOT / "runtime/mps2-an500.ld"), "-Wl,--gc-sections"]
+    link = ["-nostartfiles", "-T", str(ROOT / "runtime" / (machine + ".ld")), "-Wl,--gc-sections"]
     command = [cxx, *flags, *link, *objects, "-o", str(elf), "-lm"]
     subprocess.run(command, check=True); commands.append(command)
     version = subprocess.check_output([cc, "--version"], text=True).splitlines()[0]
-    libc = subprocess.check_output([cc, *flags[:5], "-print-file-name=libc.a"], text=True).strip()
+    libc = subprocess.check_output([cc, *abi_flags, "-print-file-name=libc.a"], text=True).strip()
     manifest = out / "build.json"
     source_hash = hashlib.sha256(b"".join(p.read_bytes() for p in sorted((ROOT / 'runtime').glob('*')))
                                 + (ROOT / 'tests/selftest.cpp').read_bytes()).hexdigest()
-    info = dict(version=1, machine="mps2-an500", cpu="cortex-m7", abi="hard-float fpv5-d16",
+    info = dict(version=1, machine=machine, cpu=args.cpu, abi="hard-float fpv5-d16" if args.cpu == "cortex-m7" else "soft-float",
                 variant="strict", profile="selftest", compiler=version, newlib="libc.a sha256:" + digest(libc),
                 source="runtime+selftest sha256:" + source_hash, compile_flags=flags, link_flags=link,
                 elf_sha256=digest(elf), commands=commands)
@@ -93,7 +96,7 @@ def main():
     summary = json.loads((out/'corpus-fail/summary.json').read_text())
     require(len(summary) == 3 and sorted(x['exit_code'] for x in summary) == [0, 0, 9], 'corpus summary')
     (out / 'selftest.json').write_text(json.dumps(results, indent=2) + '\n')
-    print('QEMU self-test: initialization, argv, I/O, heap, FPU, exit, fault, timeout, replay passed')
+    print('QEMU self-test: initialization, argv, I/O, heap, float arithmetic, exit, fault, timeout, replay passed')
 
 
 if __name__ == "__main__": main()

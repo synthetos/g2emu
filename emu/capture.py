@@ -12,7 +12,7 @@ import time
 
 from transport import encode
 
-MACHINES = {"mps2-an500": "cortex-m7"}
+MACHINES = {"mps2-an500": "cortex-m7", "mps2-an385": "cortex-m3"}
 
 
 def digest(path):

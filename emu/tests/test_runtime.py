@@ -28,6 +28,14 @@ class RuntimeTests(unittest.TestCase):
         self.manifest = self.root / 'build.json'
         self.manifest.write_text(json.dumps(self.info))
 
+    def test_m3_machine_pair_is_supported(self):
+        info = dict(self.info, machine='mps2-an385', cpu='cortex-m3', abi='soft-float')
+        self.manifest.write_text(json.dumps(info))
+        self.assertEqual(build_info(self.elf, self.manifest), info)
+        info['cpu'] = 'cortex-m7'
+        self.manifest.write_text(json.dumps(info))
+        with self.assertRaises(ValueError): build_info(self.elf, self.manifest)
+
     def test_arguments_preserve_bytes(self):
         args = ['program', 'a b', '', '"quotes"', 'λ\n']
         blob = encode(args)
