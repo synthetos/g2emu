@@ -15,6 +15,7 @@ class CommentTests(unittest.TestCase):
             first_difference=dict(record=2,tick=100000)) for i in range(14)])
         text=body(value,'https://example.test','42')
         self.assertTrue(text.startswith(MARKER+'\n'))
+        self.assertIn('were not re-run by the base repository',body(value,'https://example.test','42',True))
         self.assertEqual(text.count('[!['),12)
         self.assertIn('[feature/p13](https://example.test/',text)
         self.assertNotIn('[![',body(value,'','42'))

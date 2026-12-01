@@ -48,6 +48,20 @@ def load_pack(value, store, window):
     return [value['meta']] + lanes
 
 
+def nice_step(value):
+    if value <= 0:return 1
+    power=10**math.floor(math.log10(value))
+    return next(n*power for n in (1,2,2.5,5,10) if n*power>=value*(1-1e-12))
+
+
+def time_ticks(lo, hi, hz):
+    start,stop=lo*1000/hz,hi*1000/hz
+    step=max(1,nice_step((stop-start)/4))
+    first=math.ceil(start/step)*step
+    values=[first+i*step for i in range(5) if first+i*step<=stop]
+    return values[:4]
+
+
 def render(pack, name, window):
     program_name(name)
     meta = pack[0]
@@ -87,22 +101,25 @@ def render(pack, name, window):
         raise ValueError('too many preview curves')
     units = sorted({unit for unit,_,_ in curves}) or ['mm']
     height = 80+220*len(units)
-    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="800" height="{height}" viewBox="0 0 800 {height}">',
-           f'<rect width="800" height="{height}" fill="#ffffff" stroke="#555555"/>',
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}">',
+           f'<rect width="960" height="{height}" fill="#ffffff" stroke="#555555"/>',
            f'<text x="60" y="24" fill="#222222" font-size="14">{name}</text>',
-           '<text x="60" y="46" fill="#007f75" font-size="13">before</text>',
-           '<text x="145" y="46" fill="#b13e8c" font-size="13">after</text>']
-    columns = max(1, min(680, 1200//max(1,len(curves))))
-    def x(t): return 70+680*(t-lo)/(hi-lo)
+           '<text x="60" y="46" fill="#c2410c" font-size="13">before</text>',
+           '<text x="145" y="46" fill="#0f766e" font-size="13">after</text>']
+    columns = max(1, min(840, 1200//max(1,len(curves))))
+    def x(t): return 70+840*(t-lo)/(hi-lo)
     for panel, unit in enumerate(units):
         top = 70+220*panel
         subset = [(run,points) for u,run,points in curves if u==unit]
         maximum = max((v for _,ps in subset for _,v in ps), default=1) or 1
+        step=nice_step(maximum/3)
+        maximum=math.ceil(maximum/step)*step
         def y(v): return top+150-150*v/maximum
-        svg.append(f'<path d="M70 {top} V{top+150} H750" fill="none" stroke="#555555"/>')
+        svg.append(f'<path d="M70 {top} V{top+150} H910" fill="none" stroke="#555555"/>')
         svg.append(f'<text x="70" y="{top-8}" fill="#222222" font-size="12">{unit}/min</text>')
-        for fraction in (0,.5,1):
-            svg.append(f'<text x="5" y="{y(maximum*fraction):.2f}" fill="#222222" font-size="11">{maximum*fraction:.3g}</text>')
+        for i in range(round(maximum/step)+1):
+            value=i*step
+            svg.append(f'<text x="5" y="{y(value):.2f}" fill="#222222" font-size="11">{value:g}</text>')
         # At most one block boundary per pixel, capped to keep the image bounded.
         boundary_columns = sorted({round(x(t)) for t in boundaries})
         if len(boundary_columns)>80:
@@ -121,12 +138,11 @@ def render(pack, name, window):
             for low,high in buckets.values():
                 selected.extend(sorted(set((low,high))))
             coords=' '.join(f'{x(t):.2f},{y(v):.2f}' for t,v in selected)
-            color='#007f75' if run=='before' else '#b13e8c'
-            svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="1.5"/>')
-        for fraction in (0,.25,.5,.75,1):
-            tick=lo+(hi-lo)*fraction
-            svg.append(f'<text x="{x(tick):.2f}" y="{top+170}" fill="#222222" font-size="11">{tick*1000/hz:.3f}</text>')
-        svg.append(f'<text x="365" y="{top+190}" fill="#222222" font-size="12">time (ms)</text>')
+            color='#c2410c' if run=='before' else '#0f766e'
+            svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="0.8"/>')
+        for ms in time_ticks(lo,hi,hz):
+            svg.append(f'<text x="{x(ms*hz/1000):.2f}" y="{top+170}" fill="#222222" font-size="11">{ms:g}</text>')
+        svg.append(f'<text x="445" y="{top+190}" fill="#222222" font-size="12">time (ms)</text>')
     svg.append('</svg>\n')
     data='\n'.join(svg).encode()
     if len(data)>60000:

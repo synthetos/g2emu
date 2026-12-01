@@ -135,8 +135,9 @@ interval)` in mm/min or deg/min. Curves retain min/max samples per display colum
 with a global sampling budget and a hard 60,000-byte limit. The same first-difference
 window is used; when no difference tick exists, the first 200ms is shown. Missing
 packs have no image. Program names must match the corpus path pattern; reply and PR
-text are never drawn. The fixed white canvas, teal before and purple after curves
-remain legible on either page theme. Multiple motors of one unit share that unit's
+text are never drawn. The fixed white canvas, viewer light-theme orange before (--c0 #c2410c) and teal after (--c1 #0f766e) curves
+remain legible on either page theme. Width is 960; lines are 0.8px; speed ticks use
+nice steps and time ticks use round milliseconds. Multiple motors of one unit share that unit's
 panel; this is an interval-speed preview, not a vector feed-rate reconstruction.
 
 The publisher verifies SVG against an element/attribute allowlist before uploading
@@ -163,13 +164,16 @@ writing. `--api` permits loopback for tests; normal use defaults to GitHub's API
 only a data-artifact upload to fork runs and a base-repository `workflow_run` follow-up.
 It is disabled unless the owner sets `G2VIEW_FORK_PREVIEWS_ENABLED=true`. It always
 checks out pinned tools from g2emu, never the fork revision, and never sources or
-executes artifact files. The trusted event chooses the source run and artifact; the
-trusted PR API response checks repository, PR association, current head and merge
-commit. Ambiguous associations and stale/closed PRs fail closed. Every object is
+executes artifact files. The trusted event chooses the source run and artifact. Fork workflow-run events have
+`pull_requests: []`, so resolution uses GET /repos/{base}/pulls?state=open&head={owner}:{branch},
+with owner and branch from head_repository.owner.login and head_branch. Exactly one
+result must have matching head.sha, head.ref and head.repo.full_name. Zero, several,
+or a moved head prints a skip message and leaves the ready output unset. Both writes
+require ready=true. Concurrency groups use the event head repository plus branch. Every object is
 hash-verified with file count/size limits, symlinks rejected, and SVG checked before
 publication. The source run ID/attempt names the result, while the Worker stamps the
-base publishing workflow's actual identity. `trusted-pr.json` is fetched outside the
-artifact directory. Verification must succeed before publication or commenting.
+base publishing workflow's actual identity. The PR API response is read directly in the trusted verifier; the artifact cannot
+provide it. Verification must succeed before publication or commenting.
 
 Risks requiring the owner's and service author's review:
 
@@ -184,12 +188,51 @@ Risks requiring the owner's and service author's review:
   artifact download itself happens before unpacked-byte verification.
 - Hash and SVG validation cannot prevent a fork drawing misleading numeric curves.
   The viewer/comment must identify preview provenance rather than imply a trusted test.
-- Comment writers use a shared per-PR concurrency group to serialize creation/update.
+- Comment writers serialize creation/update (PR number for same-repository jobs;
+  head repository and branch for fork jobs).
   The current-head check rejects stale fork commits, but re-runs of the same head can
   still finish out of order; GitHub does not promise queue ordering. An older measurement
   of the same head may therefore be the last comment. Manual writers outside this
   workflow do not participate in its concurrency group.
-- Fork workflow-run events can omit PR associations. These are rejected rather than
-  guessed by branch name. Default-branch installation, source workflow identity and
-  service audience still require a hosted rehearsal by the owner. No deployment or
-  privileged hosted rehearsal was performed here.
+- Fork resolution is tested with a recorded-shape event whose pull_requests is empty;
+  head repository, owner, branch and SHA are bound to the base API response. It has
+  **not been run on GitHub**. Default-branch installation, source workflow identity
+  and service audience require a hosted rehearsal by the owner.
+
+
+### Fork artifact trust boundary
+
+Before any publication, fork_report.py replaces repository with the base repository,
+commit with event head_sha, base_commit with the API PR's base.sha, and **all** PR fields
+with the API response (number/title/URL/author/body, with the normal text bounds). Unknown
+summary fields, including artifact-supplied verified identity, are discarded. Totals are
+recomputed. API title/body remain human text, but are not inserted into the comment.
+
+Retained contributor measurements are: supported profile/rate; unique corpus-pattern
+program names (200 chars maximum); enum status; before/after lock entries (exact fields,
+64-hex hashes, bytes <=512MiB, records/segments <=10 million, safe-integer end ticks and
+1–16 signed safe-integer motor counts); nullable first differing ordinal/tick; nullable
+64-hex pack/image hashes; flat violation lists (<=1000, known fields only, finite numeric measurements,
+corpus-pattern names, check/axis enums and restricted phase text); enum failure stage and bounded integer exit status.
+Free-form failure reasons are length/type checked then replaced with a fixed
+Contributor-reported stage failure message. No retained arbitrary string reaches Markdown:
+names use the corpus pattern, status/stage are enums, table metrics are validated numbers,
+and failure prose is fixed. SVG is independently allowlisted. These are validated claims,
+not trusted measurements. Object hashes still prove only integrity.
+
+The fork comment always contains the fixed line: “Measurements were produced by the
+contributor’s run and were not re-run by the base repository.” The trusted workflow passes
+--contributor-run; an artifact cannot opt out. The verifier rewrites run-summary.json with
+this sanitized summary before publishing or commenting.
+
+### Action pin verification
+
+On 2026-12-01, each pin was checked with git ls-remote against its action's own GitHub
+repository (not a mirror), resolving the named release tag:
+
+- https://github.com/actions/checkout.git refs/tags/v7 → 3d3c42e5aac5ba805825da76410c181273ba90b1
+- https://github.com/actions/upload-artifact.git refs/tags/v7 → cf430e030ddbb5b0abf93d22962f4752f3646cd9
+- https://github.com/actions/download-artifact.git refs/tags/v4 → d3f86a106a0bac45b974a628896c90dbdf5c8093
+
+Both patches use those full commit IDs. This verifies origin/tag correspondence, not a
+source-code audit of the actions; repeat the origin checks before applying the patches.

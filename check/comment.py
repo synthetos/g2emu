@@ -17,9 +17,10 @@ from store import valid_hash
 MARKER='<!-- g2emu-motion-summary -->'
 
 
-def body(summary, service, run_id):
+def body(summary, service, run_id, contributor=False):
     addresses=dict(links(summary,run_id,service)[1:]) if service else None
-    text=MARKER+'\n'+facts_table(summary,addresses)+'\n'
+    notice='Measurements were produced by the contributor’s run and were not re-run by the base repository.\n\n' if contributor else ''
+    text=MARKER+'\n'+notice+facts_table(summary,addresses)+'\n'
     pictures=0
     for p in summary['programs']:
         if p['status']=='unchanged': continue
@@ -72,9 +73,10 @@ def main():
     p.add_argument('--summary',type=Path,required=True)
     p.add_argument('--service',default='')
     p.add_argument('--run-id',required=True)
+    p.add_argument('--contributor-run',action='store_true')
     p.add_argument('--api',default=os.environ.get('GITHUB_API_URL','https://api.github.com'))
     args=p.parse_args();summary=json.loads(args.summary.read_text())
-    text=body(summary,args.service,args.run_id)
+    text=body(summary,args.service,args.run_id,args.contributor_run)
     print(text,end='')
     token=os.environ.get('GH_TOKEN')
     if not args.service or not token:

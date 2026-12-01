@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
 import unittest
-from preview import render, validate_image, program_name
+from preview import render, validate_image, program_name, time_ticks
 
 
 class PreviewTests(unittest.TestCase):
@@ -15,6 +15,11 @@ class PreviewTests(unittest.TestCase):
         self.assertLess(len(image),60000);validate_image(image)
         self.assertNotIn(b'script',image)
         self.assertIn(b'mm/min',image);self.assertIn(b'before',image)
+        self.assertIn(b'width="960"',image)
+        self.assertIn(b'#c2410c',image);self.assertIn(b'#0f766e',image)
+        ticks=time_ticks(161434,241434,400000)
+        self.assertTrue(3<=len(ticks)<=4)
+        self.assertTrue(all(t%1==0 for t in ticks))
         for bad in (b'<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>',
                     b'<svg xmlns="http://www.w3.org/2000/svg" onload="x"/>',
                     b'<!DOCTYPE svg><svg/>'):
