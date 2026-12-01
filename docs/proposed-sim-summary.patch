@@ -36,7 +36,7 @@
 +          with open(os.environ['GITHUB_ENV'], 'a') as out:
 +              out.write('MOTION_BASE_SHA=' + base + '\n')
 +          PYBASE
-+          make -C ../motion-base/sim -j4 BUILD=build-view
++          make -C ../motion-base/sim -j4 BUILD=build-view || echo 'Base build failed; missing packs will be reported'
 +          python3 sim/tools/check/summary.py \
 +            --base-lock ../motion-base/sim/recordings.lock.json --lock sim/recordings.lock.json \
 +            --captures sim/build/ci/recordings --report sim/build/ci/limits-report.json \
