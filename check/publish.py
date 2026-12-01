@@ -91,16 +91,23 @@ def publish(summary, store, address, token, run_id):
         request = Request(base+path, data=body, method='PUT', headers={
             'User-Agent': 'g2emu-publish/1',
             'Authorization': 'Bearer '+token, 'Content-Type': content_type})
-        try:
-            with opener.open(request, timeout=60) as response:
-                if not 200 <= response.status < 300:
-                    raise ValueError('upload rejected')
-        except HTTPError as error:
-            code = error.code
-            error.close()
-            raise ValueError(f'upload rejected: HTTP {code}') from None
-        except URLError:
-            raise ValueError('upload connection failed') from None
+        # Expiry can race renewal. Retry only object PUTs, using the same staged bytes.
+        attempts = 2 if path.startswith('/o/sha256/') else 1
+        for attempt in range(attempts):
+            try:
+                with opener.open(request, timeout=60) as response:
+                    if not 200 <= response.status < 300:
+                        raise ValueError('upload rejected')
+                    # A 200 renewal (renewed:true) is successful storage too.
+                    return
+            except HTTPError as error:
+                code = error.code
+                error.close()
+                if code == 503 and attempt + 1 < attempts:
+                    continue
+                raise ValueError(f'upload rejected: HTTP {code}') from None
+            except URLError:
+                raise ValueError('upload connection failed') from None
     roots = sorted({valid_hash(p[field]) for p in summary['programs'] for field in ('pack', 'trace') if p.get(field)})
     if summary.get('simulation', {}).get('overlay'):
         roots = sorted(set(roots) | {valid_hash(summary['simulation']['overlay'])})

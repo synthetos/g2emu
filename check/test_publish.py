@@ -71,3 +71,41 @@ class PublishTests(unittest.TestCase):
         for address in ('http://example.com','https://u:p@example.com','https://example.com/path','https://example.com/#x'):
             with self.assertRaises(ValueError):publish.origin(address)
         with self.assertRaises(ValueError):publish.identifiers({'repository':'../x'},'1')
+
+
+class RenewalTests(unittest.TestCase):
+    def test_bounded_retry_and_renewal_success(self):
+        from unittest.mock import patch
+        from urllib.error import HTTPError
+        from io import BytesIO
+        class Reply(BytesIO):
+            status = 200
+        for statuses, summary_status, expected_calls, failure in [
+            ([503, 200], 200, 2, None),
+            ([200], 200, 1, None),
+            ([503, 503], 200, 2, 503),
+            ([403], 200, 1, 403),
+            ([200], 503, 1, 503),
+        ]:
+            with self.subTest(statuses=statuses, summary_status=summary_status), tempfile.TemporaryDirectory() as d:
+                store = LocalStore(d); key = store.put(b'[]')
+                summary = dict(schema=1, repository='a/b', profile=dict(dda_hz=1000), programs=[dict(program='a', status='measured', trace=key)])
+                objects=[]; summaries=[]
+                class Opener:
+                    def open(self, req, timeout):
+                        if req.method == 'POST': return Reply(b'{"present":[]}')
+                        if '/o/sha256/' in req.full_url:
+                            objects.append(req.data); code=statuses[len(objects)-1]
+                        else:
+                            summaries.append(req.data); code=summary_status
+                        if code != 200: raise HTTPError(req.full_url, code, 'test', {}, BytesIO())
+                        return Reply(b'{"stored":true,"existing":true,"renewed":true}')
+                with patch.object(publish, 'build_opener', return_value=Opener()):
+                    if failure:
+                        with self.assertRaisesRegex(ValueError, f'HTTP {failure}'):
+                            publish.publish(summary,store,'https://example.test','token','1')
+                    else:
+                        self.assertTrue(publish.publish(summary,store,'https://example.test','token','1'))
+                self.assertEqual(len(objects),expected_calls)
+                self.assertTrue(all(body==objects[0] for body in objects))
+                self.assertEqual(len(summaries),int(not failure or summary_status==503))
