@@ -15,7 +15,7 @@
            name: motion-view-inputs
 --- /dev/null
 +++ b/.github/workflows/motion-fork-preview.yml
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,101 @@
 +# SPDX-License-Identifier: GPL-2.0-only
 +# Copyright (c) 2026 Riley Porter
 +name: motion-fork-preview
@@ -31,7 +31,7 @@
 +    runs-on: ubuntu-24.04
 +    timeout-minutes: 10
 +    concurrency:
-+      group: motion-comment-${{ github.repository }}-${{ github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.id }}
++      group: motion-comment-${{ github.repository }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
 +      cancel-in-progress: false
 +    permissions:
 +      contents: read
@@ -45,7 +45,7 @@
 +      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 +        with:
 +          repository: synthetos/g2emu
-+          ref: 0ca8ef0183f07f664a53627e5cb0beada542d4b9
++          ref: 62dad26018b94b075fda90ba21922dd54d2ca51d
 +          path: publisher
 +          persist-credentials: false
 +      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -60,23 +60,11 @@
 +        env:
 +          GH_TOKEN: ${{ github.token }}
 +        run: |
-+          python3 - <<'PYASSOC'
-+          import json, os
-+          from pathlib import Path
-+          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
-+          associated = event['workflow_run']['pull_requests']
-+          if len(associated) != 1 or type(associated[0]['number']) is not int:
-+              raise SystemExit('ambiguous pull request association')
-+          with open(os.environ['GITHUB_ENV'], 'a') as out:
-+              out.write('G2VIEW_PR_NUMBER=' + str(associated[0]['number']) + '\n')
-+          PYASSOC
-+          # The number comes from GitHub's event, never from the artifact.
-+          number=$(python3 -c 'import json,os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))["workflow_run"]["pull_requests"][0]["number"])')
-+          gh api "repos/$GITHUB_REPOSITORY/pulls/$number" > trusted-pr.json
-+          python3 publisher/check/fork_report.py --event "$GITHUB_EVENT_PATH" \
-+            --pr trusted-pr.json --inputs inputs
++          # Resolves the PR through the base API using trusted head owner/branch/SHA.
++          # No unique current match prints a skip message and leaves ready unset.
++          python3 publisher/check/fork_report.py --event "$GITHUB_EVENT_PATH" --inputs inputs
 +      - name: Publish packs and summary
-+        if: steps.verify.outcome == 'success'
++        if: steps.verify.outputs.ready == 'true'
 +        env:
 +          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
 +          VIEW_AUDIENCE: ${{ vars.G2VIEW_AUDIENCE }}
@@ -117,14 +105,14 @@
 +          PYPUBLISH
 +
 +      - name: Update motion pull request comment
-+        if: always() && steps.verify.outcome == 'success'
++        if: always() && steps.verify.outputs.ready == 'true'
 +        env:
 +          GH_TOKEN: ${{ github.token }}
 +          GITHUB_REPOSITORY: ${{ github.repository }}
 +          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
 +        run: |
 +          if test -f inputs/run-summary.json; then
-+            python3 publisher/check/comment.py --summary inputs/run-summary.json \
++            python3 publisher/check/comment.py --contributor-run --summary inputs/run-summary.json \
 +              --service "$VIEW_SERVICE" --run-id "$SOURCE_RUN_ID-$SOURCE_RUN_ATTEMPT"
 +          else
 +            echo 'Comment unavailable: regression produced no summary'

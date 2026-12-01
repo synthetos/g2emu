@@ -87,7 +87,7 @@
 +      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 +        with:
 +          repository: synthetos/g2emu
-+          ref: 0ca8ef0183f07f664a53627e5cb0beada542d4b9
++          ref: 62dad26018b94b075fda90ba21922dd54d2ca51d
 +          path: publisher
 +          persist-credentials: false
 +      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -150,9 +150,9 @@
 +            echo 'Comment unavailable: regression produced no summary'
 +          fi
 diff --git a/sim/tools b/sim/tools
-index c020aec..0ca8ef0 160000
+index c020aec..62dad26 160000
 --- a/sim/tools
 +++ b/sim/tools
 @@ -1 +1 @@
 -Subproject commit c020aec2ebc54cdcd8e8832268c9504ae515ae78
-+Subproject commit 0ca8ef0183f07f664a53627e5cb0beada542d4b9
++Subproject commit 62dad26018b94b075fda90ba21922dd54d2ca51d
