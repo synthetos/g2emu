@@ -15,7 +15,7 @@ class StreamTest(unittest.TestCase):
     def test_symmetry_accepts_startup_but_rejects_command_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"time.jsonl"
-            rows = [dict(t="header"),
+            rows = [dict(t="header", harness=1, board="gquintic-g", dda_hz=400000),
                     dict(t="tx", s=json.dumps(dict(r=dict(fv=.99, msg="Loading configs from EEPROM"), f=[1, 15, 1]))),
                     dict(t="seg", dt=1/60), dict(t="end")]
             path.write_text("".join(json.dumps(row)+"\n" for row in rows))
@@ -26,13 +26,13 @@ class StreamTest(unittest.TestCase):
                 duration(path)
 
     def fixture(self, root, changed=True, cancelled=False):
-        old = dict(settings(), t="settings", k=0, before_record=0)
-        new = dict(settings(), t="settings", k=10, before_record=2)
+        old = dict(settings(), t="settings", version=1, k=0, before_record=0)
+        new = dict(settings(), t="settings", version=1, k=10, before_record=2)
         for axis in new["axes"]:
             axis["jerk_max"] = 2000
-        main = [dict(t="header"), dict(t="seg", k=10, st=[10, 0, 0, 0, 0, 0], v0=0, v1=150),
+        main = [dict(t="header", harness=1, board="gquintic-g", dda_hz=400000), dict(t="seg", k=10, st=[10, 0, 0, 0, 0, 0], v0=0, v1=150),
                 dict(t="seg", k=10, st=[0, 10, 0, 0, 0, 0], v0=150, v1=0), dict(t="end", k=30)]
-        meta = [dict(t="meta_header", version=1), old]
+        meta = [dict(t="meta_header", version=1, dda_hz=400000), old]
         for ordinal in (1, 2):
             if ordinal == 2 and changed:
                 meta.append(new)
@@ -75,7 +75,7 @@ class StreamTest(unittest.TestCase):
     def test_change_after_last_preparation_still_marks_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
             main, meta = self.fixture(Path(tmp), changed=False)
-            changed = dict(settings(), t='settings', k=15, before_record=3)
+            changed = dict(settings(), t='settings', version=1, k=15, before_record=3)
             changed['jt'] *= 2
             with meta.open('a') as stream:
                 stream.write(json.dumps(changed)+'\n')

@@ -18,6 +18,7 @@ import sys
 import time
 
 from simroot import sim_root
+from schema import capture_header, main_record
 
 ROOT = sim_root()
 CORPUS = ROOT / "corpus"
@@ -46,11 +47,15 @@ def build(jobs=4):
 def summarize(path):
     result = dict(segments=0, errors=0, machine_s=0.0, steps=[], kb=path.stat().st_size // 1024)
     last = None
+    tick_hz = None
     with path.open() as stream:
         for ordinal, line in enumerate(stream):
             record = json.loads(line)
-            if ordinal == 0 and record["t"] != "header":
-                raise ValueError("missing header")
+            main_record(record, ordinal)
+            if ordinal == 0:
+                tick_hz = capture_header(record)
+            if last == "end":
+                raise ValueError("records after end")
             last = record["t"]
             if last == "seg":
                 result["segments"] += 1
@@ -58,7 +63,7 @@ def summarize(path):
                 footer = record["s"].rsplit('"f":[1,', 1)
                 result["errors"] += len(footer) == 2 and not footer[1].startswith("0,")
             elif last == "end":
-                result["machine_s"] = record["k"] / 400000
+                result["machine_s"] = record["k"] / tick_hz
                 result["steps"] = record["steps"]
     if last != "end":
         raise ValueError("missing end record")

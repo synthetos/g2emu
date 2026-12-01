@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
-"""Compare two step timelines ("tick motor dir", 400 kHz ticks), aligned on the first pulse of each.
+"""Compare two step timelines ("tick motor dir", recorded clock units), aligned on the first pulse of each.
 
 usage: compare_steps.py <a.steps> <b.steps> [--plot out.png] [--label-a A] [--label-b B] [--steps-per-mm N] [--hz-a N] [--hz-b N]
-A step file's tick unit is its own step clock (400000 by default; a Due-profile simulator run is 100000).
+Tick units come from adjacent .jsonl[.gz] headers or .steps.json sidecars; --hz supplies a legacy rate.
 Prints, per motor: pulse counts and net position on each side, and for the pulses both have, the time difference
 of pulse n (b minus a): maximum, where, and the value at the end (drift). Exit 0 if counts, directions and
 net positions agree, 1 otherwise; timing differences are reported, not judged."""
 import sys
+from tick_rate import tick_rate
 a = sys.argv[1:]; fa, fb = a[0], a[1]; a = a[2:]
-plot = None; la, lb = "a", "b"; spm = 1280.0; hza = hzb = 400000.0
+plot = None; la, lb = "a", "b"; spm = 1280.0; hza = hzb = None
 while a:
     k = a.pop(0)
     if k == "--plot": plot = a.pop(0)
@@ -28,6 +29,10 @@ def load(p, hz):
     t0 = ev[0][0]; m = {}
     for t, mo, d in ev: m.setdefault(mo, []).append(((t - t0) / hz, d))
     return m, (ev[-1][0] - t0) / hz
+try:
+    hza, hzb = tick_rate(fa, hza), tick_rate(fb, hzb)
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
 A, da = load(fa, hza); B, db = load(fb, hzb)
 ok = True
 print("%s: %.6f s first to last pulse;  %s: %.6f s;  difference %.3f ms" % (la, da, lb, db, (db - da) * 1e3))

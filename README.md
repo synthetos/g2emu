@@ -226,8 +226,9 @@ python3 bench/compare_steps.py A.steps B.steps [--hz-a N] [--hz-b N] [--label-a 
 Aligns the two timelines on their first pulse and prints, per motor: pulse counts, net position, how many
 pulses differ in direction, the largest pulse-time difference, a fitted clock ratio between the two sides, and
 what remains after that fit. Exit status 0 when counts, directions and net positions agree; timing differences
-are reported, not judged. A timeline's tick unit is the step clock of whatever produced it: 400 kHz by default,
-100 kHz for a simulator built with Arduino Due timing, so give `--hz-a 100000` for such a file.
+are reported, not judged. A timeline's tick unit is the step clock of whatever produced it: 400 kHz for the default simulator,
+100 kHz for a simulator built with Arduino Due timing. The rate is read from its header or sidecar;
+use `--hz-a 100000` only for a legacy file without that evidence.
 
 ### Smaller tools
 
@@ -263,3 +264,14 @@ cd check && G2EMU_SIM_ROOT=~/src/g2/sim python3 -m unittest discover -s .
 ## Licence
 
 GNU General Public License, version 2. See `LICENSE`.
+
+## Adapter compatibility and tick rates
+
+See [the firmware adapter contract](docs/adapter-contract.md) for the CLI, corpus,
+recording schema and g2core-family physical assumptions enforced by `check/`.
+Machine-duration summaries and symmetry tick allowances use the recording header.
+
+`bench/compare_steps.py` reads `dda_hz` from the matching `.jsonl` or `.jsonl.gz`
+header and `tick_hz` from `<steps-path>.json` (as written by `sal2steps.py`).
+Missing rates require explicit `--hz-a`/`--hz-b`; there is no 400 kHz fallback.
+Conflicting metadata or explicit rates fail. Clock fitting and plotting are unchanged.

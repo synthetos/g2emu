@@ -9,8 +9,8 @@ Zero-step segments bridge adjacent moving segments; they cannot hide a reversal.
 commands, cancelled segments and hard stops are resolved by actual lifecycle timing, never
 by preparation timestamps. Motion profile from metadata selects normal or fast jerk.
 
-The velocity allowance is 0.01 axis units/min for f32 velocity endpoint rounding (finding
-40 includes -0.0012). This does NOT cover subtraction of absolute f32 step targets: those
+The velocity allowance is 0.01 axis units/min for f32 velocity endpoint rounding
+(observed tails include -0.0012). This does NOT cover subtraction of absolute f32 step targets: those
 residuals remain visible, with the independent planner-unit diagnostic alongside them.
 """
 import gzip
@@ -18,6 +18,7 @@ import bisect
 import json
 import math
 from pathlib import Path
+from schema import capture_header, main_record, rate, settings as validate_settings
 
 VELOCITY_TOLERANCE = 0.01
 AXES = "XYZABC"
@@ -43,10 +44,13 @@ def number(value):
 
 class Metadata:
     """Three independent streaming cursors; lifecycle records follow preparation in time."""
-    def __init__(self, path):
-        header = next(records(path))
-        if header.get("t") != "meta_header" or header.get("version") != 1:
+    def __init__(self, path, expected_hz=None):
+        header = next(records(path), {})
+        if not isinstance(header, dict) or header.get("t") != "meta_header" or type(header.get("version")) is not int or header["version"] != 1:
             raise ValueError(f"{path}: unsupported metadata format")
+        self.dda_hz = rate(header.get("dda_hz"))
+        if expected_hz is not None and self.dda_hz != expected_hz:
+            raise ValueError("main/metadata dda_hz mismatch")
         self.settings = iter(r for r in records(path) if r["t"] == "settings")
         self.next_settings = next(self.settings, None)
         self.current = None
@@ -55,6 +59,7 @@ class Metadata:
         self.limit_changes = []
         previous = None
         for snapshot in (r for r in records(path) if r["t"] == "settings"):
+            validate_settings(snapshot)
             signature = limit_signature(snapshot)
             if previous is not None and signature != previous:
                 self.limit_changes.append(snapshot["k"])
@@ -72,8 +77,10 @@ class Metadata:
         if len(planner["unit"]) != 6:
             raise ValueError("planner diagnostic must have six axes")
         planner["unit"] = [number(v) for v in planner["unit"]]
-        if planner["motion_profile"] not in (0, 1):
+        if type(planner["motion_profile"]) is not int or planner["motion_profile"] not in (0, 1):
             raise ValueError("unknown motion profile")
+        if len(planner["position_steps"]) != len(self.current["motors"]):
+            raise ValueError("planner position/motor count mismatch")
         return self.current, life, planner
 
     def finish(self):
@@ -105,6 +112,8 @@ def direction(segment, settings):
 
 
 def bounds(settings, profile):
+    if type(profile) is not int or profile not in (0, 1):
+        raise ValueError("unknown motion profile")
     t = number(settings["jt"]) / 1000
     if t <= 0 or len(settings["axes"]) != 6:
         raise ValueError("invalid junction settings")
@@ -262,12 +271,14 @@ class Check:
 
 def scan(program, path, meta_path, diagnostic=None):
     from limits_blocks import Block, check_block_directions
-    metadata = Metadata(meta_path)
+    hz = capture_header(next(records(path), None))
+    metadata = Metadata(meta_path, hz)
     check = Check(program, diagnostic, metadata.limit_changes)
     ended, block = False, None
     for ordinal, record in enumerate(records(path)):
-        if ordinal == 0 and record.get("t") != "header":
-            raise ValueError(f"{program}: missing recording header")
+        main_record(record, ordinal)
+        if ended:
+            raise ValueError(f"{program}: records after end")
         if record["t"] == "seg":
             item = (record, *metadata.segment(ordinal))
             life = item[2]

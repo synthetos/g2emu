@@ -41,10 +41,18 @@ class RecordingChecks(unittest.TestCase):
                 (captures / "extra.jsonl").write_bytes(data)
                 self.assertEqual(recordings.check(captures), 1)
 
+    def test_summary_uses_recorded_tick_rate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "out.jsonl"
+            for board, hz, seconds in (("gquintic-g", 400000, .25), ("due", 100000, 1.0)):
+                output.write_text(json.dumps(dict(t="header", harness=1, board=board, dda_hz=hz)) + "\n" +
+                                  json.dumps(dict(t="end", k=100000, steps=[0])) + "\n")
+                self.assertEqual(recordings.summarize(output)["machine_s"], seconds)
+
     def test_successful_process_without_end_is_not_a_completed_recording(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "out.jsonl"
-            output.write_text(json.dumps({"t": "header"}) + "\n")
+            output.write_text(json.dumps({"t": "header", "harness": 1, "board": "gquintic-g", "dda_hz": 400000}) + "\n")
             with self.assertRaisesRegex(ValueError, "missing end"):
                 recordings.summarize(output)
 
