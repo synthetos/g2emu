@@ -72,13 +72,15 @@ def summarize(path):
     return result
 
 
-def run_one(program, output, binary):
+def run_one(program, output, binary, keep_steps=False):
     relative = program.relative_to(CORPUS).with_suffix("")
     out = output / relative.with_suffix(".jsonl")
     out.parent.mkdir(parents=True, exist_ok=True)
     stderr = out.with_suffix(".stderr.txt")
     command = [str(binary), str(program), "--setup", str(SETUP), "--out", str(out),
                "--meta", str(out.with_suffix(".meta.jsonl")), "--max-seconds", "1800"]
+    if keep_steps:
+        command += ["--steps", str(out.with_suffix(".steps"))]
     start = time.monotonic()
     result = dict(program=str(relative), status=1)
     try:
@@ -94,15 +96,19 @@ def run_one(program, output, binary):
     return result
 
 
-def run_corpus(programs, output, binary=BINARY, jobs=4):
+def run_corpus(programs, output, binary=BINARY, jobs=4, keep_steps=()):
     if jobs < 1:
         raise ValueError("jobs must be positive")
     if output.resolve() == REFERENCES.resolve():
         raise ValueError("capture output must differ from committed references")
+    selected = set(keep_steps)
+    names = {p.relative_to(CORPUS).with_suffix("").as_posix() for p in programs}
+    if selected - names - {'*'}:
+        raise ValueError('unknown program in --keep-steps')
     output.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     with ThreadPoolExecutor(max_workers=jobs) as workers:
-        results = list(workers.map(lambda p: run_one(p, output, binary), programs))
+        results = list(workers.map(lambda p: run_one(p, output, binary, "*" in selected or p.relative_to(CORPUS).with_suffix("").as_posix() in selected), programs))
     summary = dict(seconds=time.monotonic() - start, jobs=jobs, programs=results)
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     for result in results:
@@ -243,6 +249,7 @@ def main():
     for name in ["run", "check", "regen"]:
         command = sub.add_parser(name)
         command.add_argument("--jobs", type=int, default=4)
+        command.add_argument("--keep-steps", action="append", default=[], help="retain steps for program name, or * for all (repeatable)")
         command.add_argument("--binary", type=Path, default=BINARY)
         command.add_argument("--no-build", action="store_true")
         command.add_argument("--store", type=Path, help="local object store for verified diagnostics or regen export")
@@ -259,7 +266,7 @@ def main():
         build(args.jobs)
     programs = [Path(p).resolve() for p in getattr(args, "files", [])] or corpus_programs()
     output = args.output.resolve()
-    status = run_corpus(programs, output, args.binary.resolve(), args.jobs)
+    status = run_corpus(programs, output, args.binary.resolve(), args.jobs, args.keep_steps)
     if status:
         return status
     if args.command == "check":

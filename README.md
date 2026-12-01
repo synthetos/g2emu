@@ -299,3 +299,6 @@ existing objects; both size and SHA-256 are verified on reads. Objects have a 51
 
 `store.LocalStore.put_manifest` stores canonical UTF-8 JSON (sorted keys, compact separators, LF),
 using the same uncompressed-byte identity. No publish workflow or remote backend is enabled yet.
+
+Motion result publishing and the versioned pulse-detail layout are described in
+[run summaries and view packs](docs/run-summary.md).

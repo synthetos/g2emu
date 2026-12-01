@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Riley Porter
+import gzip
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+from pathlib import Path
+import tempfile
+from threading import Thread
+import unittest
+
+import publish
+from store import LocalStore, digest
+
+
+class PublishTests(unittest.TestCase):
+    def test_local_server_order_hashes_and_links(self):
+        received = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_PUT(self):
+                body = self.rfile.read(int(self.headers['Content-Length']))
+                received.append((self.path, body, self.headers.get('Authorization')))
+                self.send_response(201); self.end_headers()
+            def log_message(self, *args):
+                pass
+        with tempfile.TemporaryDirectory() as d, HTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = Thread(target=server.serve_forever); thread.start()
+            try:
+                store = LocalStore(d); key = store.put(b'[]\n')
+                summary = dict(schema=1, repository='owner/repo', profile=dict(dda_hz=100000), programs=[
+                    dict(program='feature/a | [x]', status='changed', pack=key, first_difference=dict(record=1,tick=1000))])
+                result = publish.publish(summary, store, f'http://127.0.0.1:{server.server_port}', 'test-token', '42-2')
+                self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+key, '/runs/owner/repo/42-2'])
+                self.assertEqual(digest(gzip.decompress(received[0][1])), key)
+                self.assertEqual(json.loads(received[1][1]), summary)
+                self.assertTrue(all(t=='Bearer test-token' for _,_,t in received))
+                self.assertIn('program=feature%2Fa%20%7C%20%5Bx%5D',result[1][1])
+                self.assertIn('\\|', publish.markdown(result))
+            finally:
+                server.shutdown();thread.join()
+
+    def test_redirect_does_not_forward_token(self):
+        calls=[]
+        class Handler(BaseHTTPRequestHandler):
+            def do_PUT(self):
+                calls.append(self.path);self.send_response(307)
+                self.send_header('Location','http://127.0.0.1:1/token-leak');self.end_headers()
+            def log_message(self,*args): pass
+        with tempfile.TemporaryDirectory() as d, HTTPServer(('127.0.0.1',0),Handler) as server:
+            thread=Thread(target=server.serve_forever);thread.start()
+            try:
+                with self.assertRaisesRegex(ValueError,'HTTP 307'):
+                    publish.publish(dict(schema=1,repository='a/b',programs=[]),LocalStore(d),f'http://127.0.0.1:{server.server_port}','secret','1')
+                self.assertEqual(calls,['/runs/a/b/1'])
+            finally:server.shutdown();thread.join()
+
+    def test_reject_bad_address_and_names(self):
+        for address in ('http://example.com','https://u:p@example.com','https://example.com/path','https://example.com/#x'):
+            with self.assertRaises(ValueError):publish.origin(address)
+        with self.assertRaises(ValueError):publish.identifiers({'repository':'../x'},'1')

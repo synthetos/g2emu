@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Riley Porter
+"""Publish verified view packs and a deterministic run summary; never changes gate verdicts."""
+import argparse
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError, URLError
+
+from store import LocalStore, canonical, valid_hash
+from viewpack_lod import object_keys
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def origin(address):
+    p = urlsplit(address)
+    if p.username or p.password or p.query or p.fragment or p.path not in ('', '/'):
+        raise ValueError('service address must be an origin without credentials, path, query or fragment')
+    if not p.hostname or (p.scheme != 'https' and not (p.scheme == 'http' and p.hostname in ('localhost', '127.0.0.1', '::1'))):
+        raise ValueError('service must use HTTPS (HTTP allowed only for local tests)')
+    return address.rstrip('/')
+
+
+def identifiers(summary, run_id):
+    repo = summary.get('repository', '')
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or any(p in ('.', '..') for p in repo.split('/')):
+        raise ValueError('invalid repository')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
+        raise ValueError('invalid run id')
+    return repo
+
+
+def links(summary, run_id, address):
+    repo = identifiers(summary, run_id)
+    root = origin(address) + '/#run=' + repo + '/' + quote(run_id, safe='')
+    result = [('run', root)]
+    hz = summary['profile']['dda_hz']
+    if type(hz) is not int or hz <= 0:
+        raise ValueError('invalid summary rate')
+    for p in summary['programs']:
+        if p['status'] == 'unchanged':
+            continue
+        url = root + '&program=' + quote(p['program'], safe='')
+        diff = p.get('first_difference')
+        if diff and type(diff.get('tick')) is int:
+            tick = diff['tick']
+            url += f'&t={max(0, tick/hz-.05):.9f}-{(tick/hz+.05):.9f}'
+        result.append((p['program'], url))
+    return result
+
+
+def markdown(items):
+    def escape(value):
+        return str(value).replace('\\', '\\\\').replace('|', '\\|').replace('[', '\\[').replace(']', '\\]').replace('<', '&lt;').replace('>', '&gt;').replace('\r', ' ').replace('\n', ' ')
+    return '| Result | Viewer |\n|---|---|\n' + ''.join(f'| {escape(label)} | [open]({url}) |\n' for label, url in items)
+
+
+def publish(summary, store, address, token, run_id):
+    base = origin(address)
+    repo = identifiers(summary, run_id)
+    if summary.get('schema') != 1 or 'verified' in summary:
+        raise ValueError('unsupported summary or writer-supplied verified identity')
+    data = canonical(summary)
+    if len(data) > 256 * 1024:
+        raise ValueError('summary exceeds 256 KiB')
+    if not token or any(c in token for c in '\r\n'):
+        raise ValueError('invalid identity token')
+    opener = build_opener(NoRedirect())
+    def put(path, body, content_type):
+        request = Request(base+path, data=body, method='PUT', headers={
+            'Authorization': 'Bearer '+token, 'Content-Type': content_type})
+        try:
+            with opener.open(request, timeout=60) as response:
+                if not 200 <= response.status < 300:
+                    raise ValueError('upload rejected')
+        except HTTPError as error:
+            code = error.code
+            error.close()
+            raise ValueError(f'upload rejected: HTTP {code}') from None
+        except URLError:
+            raise ValueError('upload connection failed') from None
+    roots = sorted({valid_hash(p['pack']) for p in summary['programs'] if p.get('pack')})
+    keys, seen = [], set()
+    def visit(key):
+        valid_hash(key)
+        if key in seen:
+            return
+        seen.add(key)
+        if len(seen) > 100000:
+            raise ValueError('too many view-pack objects')
+        value = json.loads(store.get(key))
+        for dependency in sorted(object_keys(value)):
+            visit(dependency)
+        keys.append(key)
+    for key in roots:
+        visit(key)
+    # Validate every local object before performing any network writes.
+    for key in keys:
+        store.get(key)
+    for key in keys:
+        put('/o/sha256/'+key, gzip.compress(store.get(key), compresslevel=9, mtime=0), 'application/gzip')
+    put('/runs/'+repo+'/'+run_id, data, 'application/json')
+    return links(summary, run_id, base)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--summary', type=Path, required=True)
+    parser.add_argument('--store', type=Path, required=True)
+    parser.add_argument('--service', default='')
+    parser.add_argument('--token-env', default='G2VIEW_ID_TOKEN')
+    parser.add_argument('--run-id', default=os.environ.get('GITHUB_RUN_ID', ''))
+    args = parser.parse_args()
+    token = os.environ.get(args.token_env)
+    if not args.service or not token:
+        print('publish skipped: service address or identity token is absent; gate verdict unchanged')
+        return
+    value = json.loads(args.summary.read_text())
+    result = publish(value, LocalStore(args.store), args.service, token, args.run_id)
+    table = markdown(result)
+    print(table, end='')
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with Path(os.environ['GITHUB_STEP_SUMMARY']).open('a', encoding='utf-8') as stream:
+            stream.write(table)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        sys.exit(f'publish: {error}; gate verdict unchanged')
