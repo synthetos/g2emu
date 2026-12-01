@@ -171,6 +171,10 @@ python3 sim/tools/check/ci.py limits                      # lists entries that a
 From the firmware repository root, edit `sim/limits-known.json` by hand: remove the violations the fix clears, and explain any that changed. The
 tools never edit that list themselves. Run `ci.py` again; it must pass.
 
+If a unit test fails after the change, investigate it: the recipe stops there on purpose. Running the later
+stages on their own is a way to see more, not a substitute for a passing run. A test that asserts the old,
+faulty value is updated only as part of fixing that fault, and the commit says so.
+
 A fix for something no program reaches yet adds a program first: a `.gcode` file in `corpus/`, its recording from
 `regen`, and its name in the known list's program manifest.
 
