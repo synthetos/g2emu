@@ -211,7 +211,7 @@ def generate(args):
         a=before.get(name); b=None
         more=[v for v in added if v['program']==name];less=[v for v in removed if v['program']==name]
         item=dict(program=name,status='unchanged',before=a,after=None,first_difference=None,
-                  violations_added=more,violations_removed=less,pack=None,image=None)
+                  violations_added=more,violations_removed=less,pack=None,image=None,trace=None)
         def failure(stage,reason,code=1):
             item['status']='failed'
             reason = reason.strerror if isinstance(reason, OSError) else str(reason)
@@ -292,6 +292,15 @@ def generate(args):
                 if item['status'] != 'failed':
                     failure('compare',str(error).replace(str(args.base_captures),'base-captures').replace(str(args.pack_captures),'pack-captures').replace(str(args.captures),'captures'))
         programs.append(item)
+    from traces import build_traces
+    tasks = [(p['program'], p['after'], args.captures, args.pack_captures, args.binary, args.corpus, args.setup, args.store)
+             for p in programs if p['after'] is not None]
+    by_name = {p['program']: p for p in programs}
+    for name, key, error in build_traces(tasks, getattr(args, 'jobs', 6)):
+        p = by_name[name]; p['trace'] = key
+        if error and p['status'] != 'failed':
+            p['status'] = 'failed'
+            p['failure'] = dict(stage='compare', reason=bounded_text('trace unavailable: ' + (error.splitlines() or ['unknown error'])[0], 500), exit_status=1)
     result=dict(schema=1,repository=args.repository,commit=args.commit,base_commit=args.base_commit,
                 profile={k:expected['profile'][k] for k in ('name','dda_hz')},
                 totals=dict(programs=len(programs),changed=sum(p['status']=='added' or p['before']!=p['after'] for p in programs),
@@ -322,6 +331,7 @@ def main():
     for key in ('repository','commit','base-commit'):
         parser.add_argument('--'+key,required=True)
     parser.add_argument('--lod',action='store_true')
+    parser.add_argument('--jobs',type=int,default=6,help='parallel single-run trace conversions (1–32)')
     args=parser.parse_args()
     if not all(re.fullmatch('[0-9a-f]{40}',v) for v in (args.commit,args.base_commit)):
         parser.error('commit identities must be 40 lowercase hex characters')

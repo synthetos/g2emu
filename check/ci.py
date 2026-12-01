@@ -29,7 +29,7 @@ def commands(output, jobs):
                   "suite = unittest.TestSuite(unittest.TestLoader().discover(d) for d in sys.argv[1:]); "
                   "sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())",
                   str(TOOLS), str(ROOT / "scripts")],
-        "run": runner + ["run", "--no-build", "--jobs", str(jobs), "--output", str(output / "recordings")],
+        "run": runner + ["run", "--no-build", "--jobs", str(jobs), "--output", str(output / "recordings"), "--keep-steps", "*"],
         "compare": runner + ["check", "--recordings", str(output / "recordings")],
         "limits": [sys.executable, str(TOOLS / "limits.py"), "--recordings", str(output / "recordings"),
                    "--known", str(ROOT / "limits-known.json"), "--sim", template,

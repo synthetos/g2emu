@@ -88,3 +88,20 @@ for(const s of JSON.parse(fs.readFileSync(0,'utf8')))validateSummary(s,'syntheto
 console.log('actual Worker accepted all supplementary-character field boundaries');"""
         result=subprocess.run(['node','--input-type=module','-e',script],input=json.dumps(inputs),text=True,capture_output=True)
         self.assertEqual(result.returncode,0,result.stderr)
+
+    def test_unchanged_program_has_single_trace_without_pair(self):
+        self.args.base_lock=self.args.lock
+        s=json.loads(summary.generate(self.args));p=s['programs'][0]
+        self.assertEqual(p['status'],'unchanged');self.assertIsNone(p['pack'])
+        from store import LocalStore
+        index=json.loads(LocalStore(self.args.store).get(p['trace']))
+        self.assertEqual(index['kind'],'viewpack-index')
+        self.assertEqual(index['meta']['runs'],['run'])
+        self.assertEqual(s['totals']['changed'],0)
+
+    def test_missing_trace_inputs_are_explicit_failure(self):
+        self.args.base_lock=self.args.lock
+        (self.args.captures/'one.steps').unlink()
+        s=json.loads(summary.generate(self.args));p=s['programs'][0]
+        self.assertIsNone(p['trace']);self.assertEqual(p['status'],'failed')
+        self.assertIn('trace unavailable',p['failure']['reason'])

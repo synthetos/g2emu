@@ -101,7 +101,7 @@ def publish(summary, store, address, token, run_id):
             raise ValueError(f'upload rejected: HTTP {code}') from None
         except URLError:
             raise ValueError('upload connection failed') from None
-    roots = sorted({valid_hash(p['pack']) for p in summary['programs'] if p.get('pack')})
+    roots = sorted({valid_hash(p[field]) for p in summary['programs'] for field in ('pack', 'trace') if p.get(field)})
     keys, seen = [], set()
     def visit(key):
         valid_hash(key)
@@ -134,7 +134,30 @@ def publish(summary, store, address, token, run_id):
             path = Path(directory) / key
             path.write_bytes(compressed)
             planned.append((key, path, 'image/svg+xml' if image else 'application/gzip'))
+        # All local validation and all presence responses precede every PUT.
+        present = set()
+        ordered = sorted({key for key, _, _ in planned})
+        for offset in range(0, len(ordered), 128):
+            batch = ordered[offset:offset+128]
+            request = Request(base+'/objects/present', data=canonical({'sha256': batch}), method='POST', headers={
+                'User-Agent': 'g2emu-publish/1', 'Authorization': 'Bearer '+token, 'Content-Type': 'application/json'})
+            try:
+                with opener.open(request, timeout=60) as response:
+                    if response.status != 200: raise ValueError('presence check rejected')
+                    raw = response.read(16385)
+                    if len(raw) > 16384: raise ValueError('presence response too large')
+                    answer = json.loads(raw)
+            except HTTPError as error:
+                code=error.code; error.close(); raise ValueError(f'presence check rejected: HTTP {code}') from None
+            except URLError: raise ValueError('presence connection failed') from None
+            if not isinstance(answer, dict) or set(answer) != {'present'} or not isinstance(answer['present'], list):
+                raise ValueError('invalid presence response')
+            found = answer['present']
+            if any(not isinstance(key, str) or key not in batch for key in found) or len(set(found)) != len(found):
+                raise ValueError('presence response is not a unique subset of request')
+            present.update(found)
         for key, path, content_type in planned:
+            if key in present: continue
             put('/o/sha256/'+key, path.read_bytes(), content_type)
         put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)

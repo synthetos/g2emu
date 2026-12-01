@@ -51,6 +51,10 @@ class PublishLimitTests(unittest.TestCase):
     def test_upload_uses_preflight_bytes_even_if_input_store_changes(self):
         requests=[];response=MagicMock();response.__enter__.return_value.status=201
         def opened(request,**kwargs):
+            if request.get_method() == 'POST':
+                presence=MagicMock();presence.__enter__.return_value.status=200
+                presence.__enter__.return_value.read.return_value=b'{"present":[]}'
+                return presence
             requests.append(request)
             # Change the next object after publication has begun. It must use
             # the exact staged/validated bytes, not a fresh read of this file.

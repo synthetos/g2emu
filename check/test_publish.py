@@ -18,6 +18,9 @@ class PublishTests(unittest.TestCase):
         received = []
         types = []
         class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200);self.end_headers();self.wfile.write(b'{"present":[]}')
             def do_PUT(self):
                 body = self.rfile.read(int(self.headers['Content-Length']))
                 received.append((self.path, body, self.headers.get('Authorization')))
