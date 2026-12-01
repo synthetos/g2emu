@@ -43,7 +43,7 @@ class RecordingChecks(unittest.TestCase):
             program.write_text("G1 X1 F600\n")
             data = b'{"t":"header"}\n{"t":"end"}\n'
             recordings.write_recording(references / "one.jsonl.gz", data)
-            with patch.multiple(recordings, CORPUS=corpus, REFERENCES=references):
+            with patch.multiple(recordings, ROOT=root, CORPUS=corpus, REFERENCES=references):
                 self.assertEqual(recordings.check(captures), 1)
                 (captures / "one.jsonl").write_bytes(data)
                 self.assertEqual(recordings.check(captures), 0)

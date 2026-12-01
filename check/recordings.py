@@ -19,6 +19,8 @@ import time
 
 from simroot import sim_root
 from schema import capture_header, main_record
+import recording_lock
+from store import LocalStore, cache_root
 
 ROOT = sim_root()
 CORPUS = ROOT / "corpus"
@@ -120,7 +122,7 @@ def compare_file(reference, actual):
     return None
 
 
-def check(output):
+def check_legacy(output):
     names = {p.relative_to(CORPUS).with_suffix("") for p in corpus_programs()}
     refs = {Path(str(p.relative_to(REFERENCES))[:-9]) for p in REFERENCES.rglob("*.jsonl.gz")}
     captures = {p.relative_to(output).with_suffix("") for p in output.rglob("*.jsonl")
@@ -144,6 +146,85 @@ def check(output):
     return int(bad != 0)
 
 
+def lock_path():
+    return ROOT / "recordings.lock.json"
+
+
+def check(output, object_store=None):
+    # Old consumers remain supported until their explicit conversion.
+    if not lock_path().exists():
+        if REFERENCES.is_dir():
+            return check_legacy(output)
+        raise ValueError("missing recordings.lock.json (no legacy references either)")
+    lock = recording_lock.load(lock_path())
+    names = {p.relative_to(CORPUS).with_suffix("").as_posix() for p in corpus_programs()}
+    entries = {e["program"]: e for e in lock["programs"]}
+    captures = {p.relative_to(output).with_suffix("").as_posix() for p in output.rglob("*.jsonl")
+                if not p.name.endswith(".meta.jsonl")}
+    bad = 0
+    for label, actual in (("lock", set(entries)), ("captures", captures)):
+        if actual != names:
+            print(f"FAIL {label} manifest: missing={sorted(names-actual)}; extra={sorted(actual-names)}")
+            bad += 1
+    store = LocalStore(object_store or cache_root())
+    for name in sorted(names & entries.keys() & captures):
+        expected = entries[name]
+        path = output / (name + ".jsonl")
+        try:
+            actual, profile = recording_lock.entry(path, name)
+            if profile != lock["profile"]:
+                raise ValueError("capture profile differs from lock")
+            if actual != expected:
+                bad += 1
+                print(f"DIFF {name}: expected {expected}; actual {actual}")
+                if actual["sha256"] != expected["sha256"]:
+                    try:
+                        reference = store.get(expected["sha256"], expected["bytes"])
+                        with path.open("rb") as observed:
+                            for ordinal, (want, got) in enumerate(zip_longest(reference.splitlines(keepends=True), observed)):
+                                if want != got:
+                                    print(f"  record {ordinal}: expected {str(want)[:240]}; actual {str(got)[:240]}")
+                                    break
+                    except (OSError, ValueError, EOFError) as error:
+                        print(f"  verified reference unavailable: {error}; regenerate the base revision with "
+                              "python3 sim/tools/check/recordings.py run --output <base-captures>, "
+                              "then compare that program with compare_file; hash mismatch remains a failure")
+        except (OSError, ValueError) as error:
+            print(f"FAIL {name}: {error}")
+            bad += 1
+    print(f"COMPARE {len(names)} programs, {bad} differences (SHA-256 of every byte and recorded summaries)")
+    return int(bad != 0)
+
+
+def regenerate_lock(programs, output, object_store=None):
+    names = sorted(p.relative_to(CORPUS).with_suffix("").as_posix() for p in programs)
+    all_names = sorted(p.relative_to(CORPUS).with_suffix("").as_posix() for p in corpus_programs())
+    if names != all_names:
+        raise ValueError("lock regeneration requires the complete corpus")
+    entries, profile = [], None
+    for name in names:
+        path = output / (name + ".jsonl")
+        item, current = recording_lock.entry(path, name)
+        if profile is not None and current != profile:
+            raise ValueError("mixed profiles in recording set")
+        profile = current
+        entries.append(item)
+        if object_store:
+            LocalStore(object_store).put(path.read_bytes())
+    if not entries:
+        raise ValueError("empty corpus")
+    value = dict(schema=1, recipe="g2core-main-v1", profile=profile, programs=entries)
+    target = lock_path()
+    temporary = target.with_suffix('.json.new')
+    try:
+        temporary.write_text(json.dumps(value, indent=2) + "\n")
+        recording_lock.load(temporary)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    print(f"REGENERATED lock for {len(entries)} programs; review git diff")
+
+
 def regenerate(programs, output):
     changed = []
     for program in programs:
@@ -164,6 +245,8 @@ def main():
         command.add_argument("--jobs", type=int, default=4)
         command.add_argument("--binary", type=Path, default=BINARY)
         command.add_argument("--no-build", action="store_true")
+        command.add_argument("--store", type=Path, help="local object store for verified diagnostics or regen export")
+        command.add_argument("--lock", action="store_true", help="regen a hash lock instead of legacy references")
         command.add_argument("--output", type=Path, default=ROOT / "build/run")
         if name == "check":
             command.add_argument("--recordings", type=Path, help="compare existing captures without rebuilding/running")
@@ -171,7 +254,7 @@ def main():
             command.add_argument("files", nargs="*")
     args = parser.parse_args()
     if args.command == "check" and args.recordings is not None:
-        return check(args.recordings.resolve())
+        return check(args.recordings.resolve(), args.store)
     if not args.no_build:
         build(args.jobs)
     programs = [Path(p).resolve() for p in getattr(args, "files", [])] or corpus_programs()
@@ -180,9 +263,12 @@ def main():
     if status:
         return status
     if args.command == "check":
-        return check(output)
+        return check(output, args.store)
     if args.command == "regen":
-        regenerate(programs, output)
+        if args.lock or lock_path().exists():
+            regenerate_lock(programs, output, args.store)
+        else:
+            regenerate(programs, output)
     return 0
 
 

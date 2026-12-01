@@ -21,7 +21,7 @@ class SimulatorRoot(unittest.TestCase):
             root = Path(directory)
             (root / 'corpus').mkdir()
             with patch.dict(os.environ, {'G2EMU_SIM_ROOT': str(root)}):
-                with self.assertRaisesRegex(SystemExit, 'recordings, Makefile'):
+                with self.assertRaisesRegex(SystemExit, 'recordings.*Makefile'):
                     simroot.sim_root()
                 (root / 'recordings').mkdir()
                 (root / 'Makefile').write_text('all:\n\ttrue\n')
