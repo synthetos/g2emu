@@ -102,6 +102,8 @@ def publish(summary, store, address, token, run_id):
         except URLError:
             raise ValueError('upload connection failed') from None
     roots = sorted({valid_hash(p[field]) for p in summary['programs'] for field in ('pack', 'trace') if p.get(field)})
+    if summary.get('simulation', {}).get('overlay'):
+        roots = sorted(set(roots) | {valid_hash(summary['simulation']['overlay'])})
     keys, seen = [], set()
     def visit(key):
         valid_hash(key)
@@ -117,6 +119,8 @@ def publish(summary, store, address, token, run_id):
     for key in roots:
         visit(key)
     images = sorted({valid_hash(p['image']) for p in summary['programs'] if p.get('image')})
+    if summary.get('simulation', {}).get('overlay_image'):
+        images = sorted(set(images) | {valid_hash(summary['simulation']['overlay_image'])})
     # Stage the exact validated bytes before the first PUT. Reading the mutable
     # input store again during upload could undo preflight checks after a partial run.
     with tempfile.TemporaryDirectory(prefix='g2view-upload-') as directory:

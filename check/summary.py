@@ -307,6 +307,9 @@ def generate(args):
                             failed=sum(p['status']=='failed' for p in programs),
                             violations_added=sum(len(p['violations_added']) for p in programs),
                             violations_removed=sum(len(p['violations_removed']) for p in programs)),programs=programs)
+    if getattr(args, 'source_root', None):
+        from motion_coverage import measure
+        result['coverage'] = measure(args.source_root, args.base_commit, args.commit, args.captures)
     if limit_only:
         result['limit_only'] = limit_only
     if args.event:
@@ -331,6 +334,7 @@ def main():
     for key in ('repository','commit','base-commit'):
         parser.add_argument('--'+key,required=True)
     parser.add_argument('--lod',action='store_true')
+    parser.add_argument('--source-root',type=Path,help='git worktree for prose-independent coverage note')
     parser.add_argument('--jobs',type=int,default=6,help='parallel single-run trace conversions (1–32)')
     args=parser.parse_args()
     if not all(re.fullmatch('[0-9a-f]{40}',v) for v in (args.commit,args.base_commit)):

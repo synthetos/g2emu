@@ -49,6 +49,9 @@ def facts_table(summary, urls=None, run_url=None):
     if run_url:
         lead += f' [Open the run]({run_url})'
     result = lead + '\n'
+    from motion_coverage import note
+    warning = note(summary.get('coverage'))
+    if warning: result += '\n' + warning + '\n'
 
     def table(headings, values):
         return ('\n| ' + ' | '.join(headings) + ' |\n|' + '---|' * len(headings) + '\n'

@@ -41,7 +41,7 @@ def body(summary, service, run_id, contributor=False):
     return text
 
 
-def update(text, repo, number, token, api='https://api.github.com'):
+def update(text, repo, number, token, api='https://api.github.com', marker=MARKER):
     identifiers({'repository':repo},'check')
     if type(number) is not int or number<=0: raise ValueError('invalid pull request number')
     if not token or '\n' in token or '\r' in token: raise ValueError('invalid GitHub token')
@@ -64,7 +64,7 @@ def update(text, repo, number, token, api='https://api.github.com'):
         rows=request('GET',path+f'?per_page=100&page={page}')
         if not isinstance(rows,list): raise ValueError('invalid comment list')
         for row in rows:
-            if row.get('user',{}).get('login')=='github-actions[bot]' and row.get('body','').startswith(MARKER+'\n'):
+            if row.get('user',{}).get('login')=='github-actions[bot]' and row.get('body','').startswith(marker+'\n'):
                 cid=row['id']
                 if type(cid) is not int or cid<=0: raise ValueError('invalid comment id')
                 return request('PATCH',f'/repos/{repo}/issues/comments/{cid}',{'body':text})

@@ -105,3 +105,10 @@ console.log('actual Worker accepted all supplementary-character field boundaries
         s=json.loads(summary.generate(self.args));p=s['programs'][0]
         self.assertIsNone(p['trace']);self.assertEqual(p['status'],'failed')
         self.assertIn('trace unavailable',p['failure']['reason'])
+
+    def test_coverage_field_and_shared_note(self):
+        self.args.source_root=self.root
+        value=dict(motion_sources_changed=True,recordings_changed=0,programs_added=0)
+        with patch('motion_coverage.measure',return_value=value):s=json.loads(summary.generate(self.args))
+        self.assertEqual(s['coverage'],value)
+        self.assertIn('review coverage',summary.local_markdown(s))

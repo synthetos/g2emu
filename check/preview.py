@@ -82,8 +82,8 @@ def render(pack, name, window):
         if unit not in ('mm','deg') or not isinstance(scale,(int,float)) or not math.isfinite(scale) or scale <= 0:
             raise ValueError('invalid pulse scale')
         run = lane['run']
-        if type(run) is not int or not 0 <= run < len(meta['runs']) or meta['runs'][run] not in ('before','after'):
-            raise ValueError('preview requires before/after run labels')
+        if type(run) is not int or not 0 <= run < len(meta['runs']) or meta['runs'][run] not in ('before','after','run','control','reproducer'):
+            raise ValueError('unsupported preview run labels')
         tick = 0
         points = []
         for i, delta in enumerate(lane['d']):
@@ -104,8 +104,12 @@ def render(pack, name, window):
     svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="960" height="{height}" viewBox="0 0 960 {height}">',
            f'<rect width="960" height="{height}" fill="#ffffff" stroke="#555555"/>',
            f'<text x="60" y="24" fill="#222222" font-size="14">{name}</text>',
-           '<text x="60" y="46" fill="#c2410c" font-size="13">before</text>',
-           '<text x="145" y="46" fill="#0f766e" font-size="13">after</text>']
+           ]
+    labels = ['before','after'] if set(meta['runs']) <= {'before','after'} else meta['runs']
+    if any(label not in ('before','after','run','control','reproducer') for label in labels): raise ValueError('unsupported preview labels')
+    for i,label in enumerate(labels):
+        color = '#c2410c' if label in ('before','control') else '#0f766e'
+        svg.append(f'<text x="{60+110*i}" y="46" fill="{color}" font-size="13">{label}</text>')
     columns = max(1, min(840, 1200//max(1,len(curves))))
     def x(t): return 70+840*(t-lo)/(hi-lo)
     for panel, unit in enumerate(units):
@@ -138,7 +142,7 @@ def render(pack, name, window):
             for low,high in buckets.values():
                 selected.extend(sorted(set((low,high))))
             coords=' '.join(f'{x(t):.2f},{y(v):.2f}' for t,v in selected)
-            color='#c2410c' if run=='before' else '#0f766e'
+            color='#c2410c' if run in ('before','control') else '#0f766e'
             svg.append(f'<polyline points="{coords}" fill="none" stroke="{color}" stroke-width="0.8"/>')
         for ms in time_ticks(lo,hi,hz):
             svg.append(f'<text x="{x(ms*hz/1000):.2f}" y="{top+170}" fill="#222222" font-size="11">{ms:g}</text>')
