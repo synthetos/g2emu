@@ -176,6 +176,10 @@ A fix for something no program reaches yet adds a program first: a `.gcode` file
 
 ## bench/: a real board
 
+Status: working bench scripts, not yet hardened. They produced the board measurements they were written for, but
+they have no test suite, validate little of their input, and assume one analyser export layout (column N is
+channel N) and one wiring convention (direction low is positive). Check their output before relying on it.
+
 Records the step and direction pins of a controller with a Saleae Logic analyser while sending it G-code, and
 turns the capture into the step-timeline form the simulator writes.
 
