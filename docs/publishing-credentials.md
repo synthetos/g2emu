@@ -16,9 +16,9 @@ Local validation and all presence checks finish before object writes. At most
 one batch of `workers` object writes is in flight. Objects in that batch may
 finish after another object fails, but no later batch or summary is published.
 Results/errors are consumed in deterministic input order. Every object dependency
-is stored before the summary, which is written last and alone. Individual object
-indexes may precede their detail objects within a batch; there is no published
-summary referencing them yet.
+is stored before the summary, which is written last and alone. All dependencies (slices, overviews, separately stored lanes and pictures)
+finish in the first phase; root indexes and paired packs follow in a second
+parallel phase. Thus newly published roots never precede their pieces.
 
 Each object PUT can retry once on 503 (renewal racing expiry). Authentication
 recovery on 401 is separately bounded to one refresh/retry per request, including

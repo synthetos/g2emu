@@ -169,10 +169,15 @@ def publish(summary, store, address, token, run_id, *, audience=None, workers=8)
             put('/o/sha256/'+key,path.read_bytes(),content_type)
         # Bounded batches limit queued work after failure. Consume in stable order;
         # the context joins in-flight requests before reporting any failure.
+        root_keys=set(roots)
+        phases=([item for item in missing if item[0] not in root_keys],
+                [item for item in missing if item[0] in root_keys])
+        # Publish every piece and picture before exposing any root index/pack.
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for offset in range(0,len(missing),workers):
-                identity.get()
-                list(pool.map(upload,missing[offset:offset+workers]))
+            for phase in phases:
+                for offset in range(0,len(phase),workers):
+                    identity.get()
+                    list(pool.map(upload,phase[offset:offset+workers]))
         put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
 

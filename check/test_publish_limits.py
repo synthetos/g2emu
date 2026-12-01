@@ -65,5 +65,6 @@ class PublishLimitTests(unittest.TestCase):
             build.return_value.open.side_effect=opened
             publish.publish(self.value,self.store,'https://example.test','local-test','1',workers=1)
         self.assertEqual(len(requests),3)
-        self.assertEqual(gzip.decompress(requests[1].data),original)
-        self.assertEqual(digest(gzip.decompress(requests[1].data)),self.image)
+        image_request=next(r for r in requests if r.full_url.endswith('/'+self.image))
+        self.assertEqual(gzip.decompress(image_request.data),original)
+        self.assertEqual(digest(gzip.decompress(image_request.data)),self.image)

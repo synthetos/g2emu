@@ -41,7 +41,9 @@ class PresenceTests(unittest.TestCase):
                 if mode=='warm':self.assertEqual(puts,['/runs/a/b/1'])
                 if mode=='cold':
                     self.assertEqual(len(puts),131)
-                    self.assertEqual(puts[-2],'/o/sha256/'+root)
+                    root_at=puts.index('/o/sha256/'+root)
+                    self.assertTrue(all(puts.index('/o/sha256/'+k)<root_at for k in keys))
+                    self.assertEqual(puts[-1],'/runs/a/b/1')
             finally:server.shutdown();thread.join()
     def test_cold_and_warm_trace_closure(self):
         for mode in ('cold','warm'):self.run_case(mode)
