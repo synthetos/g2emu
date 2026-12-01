@@ -1,0 +1,139 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright (c) 2026 Riley Porter
+--- a/.github/workflows/sim.yml
++++ b/.github/workflows/sim.yml
+@@ -24,6 +24,7 @@
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+         with:
++          fetch-depth: 0
+           persist-credentials: false
+           # sim/tools holds the test tools; the firmware's Motate submodule is not needed for the PC build
+           submodules: false
+@@ -44,6 +45,52 @@
+       - name: Check motion limits and known failures
+         if: always() && steps.run.outcome == 'success'
+         run: python3 sim/tools/check/ci.py limits
++      # Report generation is independent of the gate's exit status. The base binary
++      # has its own checkout/build; only programs needing packs are recaptured.
++      - name: Build comparison base and write motion summary
++        if: always()
++        continue-on-error: true
++        env:
++          RUN_REPOSITORY: ${{ github.repository }}
++          RUN_COMMIT: ${{ github.sha }}
++        run: |
++          python3 - <<'PYBASE'
++          import json, os, subprocess
++          from pathlib import Path
++          event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
++          base = (event.get('pull_request') or {}).get('base', {}).get('sha') or event.get('before')
++          if not base or base == '0' * 40:
++              base = subprocess.check_output(['git', 'rev-parse', 'HEAD^'], text=True).strip()
++          if len(base) != 40 or any(c not in '0123456789abcdef' for c in base):
++              raise SystemExit('invalid base commit')
++          subprocess.run(['git', 'worktree', 'add', '--detach', '../motion-base', base], check=True)
++          with open(os.environ['GITHUB_ENV'], 'a') as out:
++              out.write('MOTION_BASE_SHA=' + base + '\n')
++          PYBASE
++          make -C ../motion-base/sim -j4 BUILD=build-view
++          python3 sim/tools/check/summary.py \
++            --base-lock ../motion-base/sim/recordings.lock.json --lock sim/recordings.lock.json \
++            --captures sim/build/ci/recordings --report sim/build/ci/limits-report.json \
++            --known sim/limits-known.json --base-known ../motion-base/sim/limits-known.json \
++            --base-binary "$PWD/../motion-base/sim/build-view/g2core-sim" \
++            --base-corpus "$PWD/../motion-base/sim/corpus" \
++            --base-setup "$PWD/../motion-base/sim/corpus/_setup.gcode" \
++            --binary "$PWD/sim/build/g2core-sim" --corpus "$PWD/sim/corpus" \
++            --setup "$PWD/sim/corpus/_setup.gcode" \
++            --base-captures sim/build/view-base --pack-captures sim/build/view-after \
++            --store sim/build/view-objects --out sim/build/run-summary.json --lod \
++            --repository "$RUN_REPOSITORY" --commit "$RUN_COMMIT" \
++            --base-commit "$(git -C ../motion-base rev-parse HEAD)" --event "$GITHUB_EVENT_PATH"
++      - name: Retain publisher inputs (same-repository runs only)
++        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
++        with:
++          name: motion-view-inputs
++          path: |
++            sim/build/run-summary.json
++            sim/build/view-objects/
++          retention-days: 7
++          if-no-files-found: warn
+       - name: Retain captures and reports
+         if: always()
+         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+@@ -93,3 +140,66 @@
+             sim/build/sanitizers/
+             sim/build/sanitizers-report.json
+           retention-days: 7
++
++  publish-motion:
++    needs: regression
++    if: always() && !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
++    runs-on: ubuntu-24.04
++    timeout-minutes: 10
++    continue-on-error: true
++    permissions:
++      contents: read
++      id-token: write
++    steps:
++      # No checkout or execution of the tested firmware/artifact in this job.
++      # This pin must be public before applying the proposed workflow.
++      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
++        with:
++          repository: synthetos/g2emu
++          ref: 73fdfb50c9ad8ae4f5de2db04d23c3cab7ff414f
++          path: publisher
++          persist-credentials: false
++      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
++        with:
++          name: motion-view-inputs
++          path: inputs
++      - name: Publish packs and summary
++        if: always()
++        env:
++          VIEW_SERVICE: ${{ vars.G2VIEW_SERVICE }}
++          VIEW_AUDIENCE: ${{ vars.G2VIEW_AUDIENCE }}
++        run: |
++          python3 - <<'PYPUBLISH'
++          import json, os, subprocess, sys
++          from pathlib import Path
++          from urllib.parse import urlencode
++          from urllib.request import Request, urlopen
++          sys.path.insert(0, 'publisher/check')
++          from publish import origin
++          service = os.environ.get('VIEW_SERVICE', '')
++          if not service:
++              print('publish skipped: G2VIEW_SERVICE is not configured')
++              raise SystemExit(0)
++          service = origin(service)
++          if not Path('inputs/run-summary.json').is_file():
++              print('publish skipped: run summary unavailable; consult regression job')
++              raise SystemExit(0)
++          request_url = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL')
++          request_token = os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN')
++          if not request_url or not request_token:
++              print('publish skipped: no identity token capability')
++              raise SystemExit(0)
++          audience = os.environ.get('VIEW_AUDIENCE') or service
++          request = Request(request_url + '&' + urlencode({'audience': audience}),
++                            headers={'Authorization': 'Bearer ' + request_token})
++          with urlopen(request, timeout=30) as response:
++              token = json.load(response)['value']
++          if not isinstance(token, str) or '\n' in token or '\r' in token:
++              raise SystemExit('invalid identity token response')
++          print('::add-mask::' + token, flush=True)
++          child_env = dict(os.environ, G2VIEW_ID_TOKEN=token)
++          run_id = os.environ['GITHUB_RUN_ID'] + '-' + os.environ['GITHUB_RUN_ATTEMPT']
++          subprocess.run([sys.executable, 'publisher/check/publish.py',
++                          '--summary', 'inputs/run-summary.json', '--store', 'inputs/view-objects',
++                          '--service', service, '--run-id', run_id], env=child_env, check=True)
++          PYPUBLISH
+diff --git a/sim/tools b/sim/tools
+index c020aec..73fdfb5 160000
+--- a/sim/tools
++++ b/sim/tools
+@@ -1 +1 @@
+-Subproject commit c020aec2ebc54cdcd8e8832268c9504ae515ae78
++Subproject commit 73fdfb50c9ad8ae4f5de2db04d23c3cab7ff414f

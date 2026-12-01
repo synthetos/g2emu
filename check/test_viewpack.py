@@ -68,3 +68,13 @@ class ViewPackTests(unittest.TestCase):
             overview=json.loads(store.get(index['overview'][0]['sha256']))
             self.assertEqual(sum(r[3] for r in overview['buckets']),4)
             self.assertIsNone(overview['buckets'][0][1])
+
+    def test_unknown_scale_and_rate_mismatch_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            prefix=Path(d)/'run';fixture(prefix,scale=0)
+            with self.assertRaisesRegex(ValueError,'steps per unit'):
+                convert([('after',prefix)])
+            fixture(prefix)
+            other=Path(d)/'other';fixture(other,hz=400000)
+            with self.assertRaisesRegex(ValueError,'tick rate'):
+                convert([('before',prefix),('after',other)])

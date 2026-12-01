@@ -9,7 +9,7 @@ from threading import Thread
 import unittest
 
 import publish
-from store import LocalStore, digest
+from store import LocalStore, digest, canonical
 
 
 class PublishTests(unittest.TestCase):
@@ -25,13 +25,16 @@ class PublishTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, HTTPServer(('127.0.0.1', 0), Handler) as server:
             thread = Thread(target=server.serve_forever); thread.start()
             try:
-                store = LocalStore(d); key = store.put(b'[]\n')
+                store = LocalStore(d)
+                leaf = store.put(b'[]\n')
+                key = store.put(canonical(dict(kind='viewpack-index', schema=1,
+                    overview=[dict(sha256=leaf)], detail=[], lanes=[])))
                 summary = dict(schema=1, repository='owner/repo', profile=dict(dda_hz=100000), programs=[
                     dict(program='feature/a | [x]', status='changed', pack=key, first_difference=dict(record=1,tick=1000))])
                 result = publish.publish(summary, store, f'http://127.0.0.1:{server.server_port}', 'test-token', '42-2')
-                self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+key, '/runs/owner/repo/42-2'])
-                self.assertEqual(digest(gzip.decompress(received[0][1])), key)
-                self.assertEqual(json.loads(received[1][1]), summary)
+                self.assertEqual([p for p,_,_ in received], ['/o/sha256/'+leaf, '/o/sha256/'+key, '/runs/owner/repo/42-2'])
+                self.assertEqual(digest(gzip.decompress(received[0][1])), leaf)
+                self.assertEqual(json.loads(received[2][1]), summary)
                 self.assertTrue(all(t=='Bearer test-token' for _,_,t in received))
                 self.assertIn('program=feature%2Fa%20%7C%20%5Bx%5D',result[1][1])
                 self.assertIn('\\|', publish.markdown(result))

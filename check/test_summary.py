@@ -58,3 +58,18 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn('<img>',table)
         self.assertNotIn('|[link]',table)
         self.assertIn('bad next',table)
+
+    def test_recapture_uses_explicit_binary_and_rejects_wrong_output(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d);fixture(root/'one')
+            expected,_=recording_lock.entry(root/'one.jsonl','one')
+            (root/'one.steps').unlink()
+            def run(command, **kwargs):
+                self.assertEqual(command[0],str(root/'base-build/sim'))
+                self.assertEqual(command[1],str(root/'base-corpus/one.gcode'))
+                fixture(root/'one',((10,0),(21,1)))
+                return SimpleNamespace(returncode=0)
+            with patch('summary.subprocess.run',side_effect=run):
+                with self.assertRaisesRegex(ValueError,'does not reproduce'):
+                    summary.capture(root/'one',expected,'one',root/'base-build/sim',root/'base-corpus',root/'setup')
