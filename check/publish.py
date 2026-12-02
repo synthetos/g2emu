@@ -3,6 +3,9 @@
 # Copyright (c) 2026 Riley Porter
 """Publish verified view packs and a deterministic run summary; never changes gate verdicts."""
 from concurrent.futures import ThreadPoolExecutor
+from publish_stats import Stats
+from contextlib import contextmanager
+import time
 from publish_identity import Identity
 import argparse
 import gzip
@@ -78,8 +81,21 @@ def markdown(items, summary=None):
 
 
 def publish(summary, store, address, token, run_id, *, audience=None, workers=8):
+    stats=Stats()
+    try:
+        answer=_publish(summary,store,address,token,run_id,audience=audience,workers=workers,stats=stats)
+    except BaseException:
+        if stats.current=='preflight':stats.add('seconds',time.monotonic()-stats.started,'preflight')
+        stats.emit('failed')
+        raise
+    stats.emit('complete')
+    return answer
+
+
+def _publish(summary, store, address, token, run_id, *, audience, workers, stats):
     if type(workers) is not int or not 1 <= workers <= 32:
         raise ValueError('upload workers must be between 1 and 32')
+    preflight_start=time.monotonic()
     base = origin(address)
     repo = identifiers(summary, run_id)
     if summary.get('schema') != 1 or 'verified' in summary:
@@ -88,28 +104,52 @@ def publish(summary, store, address, token, run_id, *, audience=None, workers=8)
     if len(data) > MAX_SUMMARY_BYTES:
         raise ValueError('summary exceeds 256 KiB')
     identity = Identity(token, audience)
+    identity.observer=stats.record
+    @contextmanager
     def request(path, body, content_type, method='PUT'):
         credential=identity.get(); refreshed=False; retried=False
         while True:
             req=Request(base+path,data=body,method=method,headers={
                 'User-Agent':'g2emu-publish/1','Authorization':'Bearer '+credential,'Content-Type':content_type})
+            started=time.monotonic()
             try:
                 response=build_opener(NoRedirect()).open(req,timeout=60)
                 if not 200 <= response.status < 300:
+                    stats.record(stats.current,len(body),response.status,time.monotonic()-started)
                     response.close(); raise ValueError('upload rejected')
-                return response
             except HTTPError as error:
                 code=error.code;error.close()
+                stats.record(stats.current,len(body),code,time.monotonic()-started)
                 if code==401 and audience and not refreshed:
-                    credential=identity.get(rejected=credential);refreshed=True;continue
+                    credential=identity.get(rejected=credential)
+                    stats.add('retried');refreshed=True;continue
                 if code==503 and method=='PUT' and path.startswith('/o/sha256/') and not retried:
-                    credential=identity.get();retried=True;continue
+                    credential=identity.get()
+                    stats.add('retried');retried=True;continue
                 raise ValueError(f'upload rejected: HTTP {code}') from None
-            except URLError:
+            except (URLError,OSError):
+                stats.record(stats.current,len(body),None,time.monotonic()-started)
                 raise ValueError('upload connection failed') from None
+            else:
+                try:
+                    with response as response:
+                        yield response
+                except OSError:
+                    stats.add('transport_errors')
+                    raise
+                finally:
+                    stats.record(stats.current,len(body),response.status,time.monotonic()-started)
+                return
     def put(path, body, content_type):
         # Includes successful existing and renewed:true responses.
-        with request(path,body,content_type): pass
+        with request(path,body,content_type) as response:
+            raw=response.read(4097)
+            if len(raw)>4096:raise ValueError('upload response too large')
+            try:answer=json.loads(raw) if raw else {}
+            except ValueError:raise ValueError('invalid upload response') from None
+            if not isinstance(answer,dict):raise ValueError('invalid upload response')
+            outcome='renewed' if answer.get('renewed') is True else 'existing' if answer.get('existing') is True or response.status==200 else 'stored'
+            stats.add(outcome)
     roots = sorted({valid_hash(p[field]) for p in summary['programs'] for field in ('pack', 'trace') if p.get(field)})
     if summary.get('simulation', {}).get('overlay'):
         roots = sorted(set(roots) | {valid_hash(summary['simulation']['overlay'])})
@@ -147,22 +187,27 @@ def publish(summary, store, address, token, run_id, *, audience=None, workers=8)
             path = Path(directory) / key
             path.write_bytes(compressed)
             planned.append((key, path, 'image/svg+xml' if image else 'application/gzip'))
+        stats.add('seconds',time.monotonic()-preflight_start,'preflight')
+        stats.add('planned_objects',len(planned),'preflight')
+        stats.emit('phase-complete')
         # All local validation and all presence responses precede every PUT.
-        present = set()
-        ordered = sorted({key for key, _, _ in planned})
-        for offset in range(0, len(ordered), 128):
-            batch = ordered[offset:offset+128]
-            with request('/objects/present',canonical({'sha256':batch}),'application/json','POST') as response:
-                if response.status != 200: raise ValueError('presence check rejected')
-                raw=response.read(16385)
-                if len(raw)>16384: raise ValueError('presence response too large')
-                answer=json.loads(raw)
-            if not isinstance(answer, dict) or set(answer) != {'present'} or not isinstance(answer['present'], list):
-                raise ValueError('invalid presence response')
-            found = answer['present']
-            if any(not isinstance(key, str) or key not in batch for key in found) or len(set(found)) != len(found):
-                raise ValueError('presence response is not a unique subset of request')
-            present.update(found)
+        with stats.phase('presence'):
+            present = set()
+            ordered = sorted({key for key, _, _ in planned})
+            for offset in range(0, len(ordered), 128):
+                batch = ordered[offset:offset+128]
+                with request('/objects/present',canonical({'sha256':batch}),'application/json','POST') as response:
+                    if response.status != 200: raise ValueError('presence check rejected')
+                    raw=response.read(16385)
+                    if len(raw)>16384: raise ValueError('presence response too large')
+                    answer=json.loads(raw)
+                if not isinstance(answer, dict) or set(answer) != {'present'} or not isinstance(answer['present'], list):
+                    raise ValueError('invalid presence response')
+                found = answer['present']
+                if any(not isinstance(key, str) or key not in batch for key in found) or len(set(found)) != len(found):
+                    raise ValueError('presence response is not a unique subset of request')
+                present.update(found)
+        stats.add('present_objects',len(present),'presence')
         missing=[item for item in planned if item[0] not in present]
         def upload(item):
             key,path,content_type=item
@@ -174,11 +219,21 @@ def publish(summary, store, address, token, run_id, *, audience=None, workers=8)
                 [item for item in missing if item[0] in root_keys])
         # Publish every piece and picture before exposing any root index/pack.
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for phase in phases:
-                for offset in range(0,len(phase),workers):
-                    identity.get()
-                    list(pool.map(upload,phase[offset:offset+workers]))
-        put('/runs/'+repo+'/'+run_id, data, 'application/json')
+            for name,phase in zip(('dependencies','roots'),phases):
+                with stats.phase(name):
+                    stats.add('objects',len(phase))
+                    for offset in range(0,len(phase),workers):
+                        identity.get()
+                        futures=[pool.submit(upload,item) for item in phase[offset:offset+workers]]
+                        error=None
+                        for future in futures:
+                            try:future.result()
+                            except Exception as failure:
+                                if error is None:error=failure
+                        if error is not None:raise error
+                        stats.progress()
+        with stats.phase('summary'):
+            put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
 
 

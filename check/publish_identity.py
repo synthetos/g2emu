@@ -19,7 +19,7 @@ def valid_token(value):
 
 class Identity:
     def __init__(self, token=None, audience=None):
-        self.lock=Lock(); self.token=None; self.fetched=0
+        self.observer=None;self.lock=Lock(); self.token=None; self.fetched=0
         self.audience=audience
         self.url=os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL') if audience else None
         self.request_token=os.environ.get('ACTIONS_ID_TOKEN_REQUEST_TOKEN') if audience else None
@@ -38,15 +38,19 @@ class Identity:
             if self.token is not None and monotonic()-self.fetched<180 and (rejected is None or rejected!=self.token):
                 return self.token
             request=Request(self.url+('&' if '?' in self.url else '?')+urlencode({'audience':self.audience}),headers={'Authorization':'Bearer '+self.request_token,'User-Agent':'g2emu-publish/1'})
+            started=monotonic();status=None
             try:
                 with build_opener(NoRedirect()).open(request,timeout=30) as response:
+                    status=response.status
                     raw=response.read(65537)
                     if len(raw)>65536: raise ValueError('identity response too large')
                     value=valid_token(json.loads(raw)['value'])
             except HTTPError as error:
-                error.close()
+                status=error.code;error.close()
                 raise ValueError('identity request failed') from None
             except (URLError,ValueError,KeyError,TypeError):
                 raise ValueError('identity request failed') from None
+            finally:
+                if self.observer:self.observer('identity',0,status,monotonic()-started)
             self.token=value;self.fetched=monotonic()
             return value

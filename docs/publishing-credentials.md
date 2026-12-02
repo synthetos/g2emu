@@ -24,3 +24,24 @@ Each object PUT can retry once on 503 (renewal racing expiry). Authentication
 recovery on 401 is separately bounded to one refresh/retry per request, including
 presence checks and the final summary. A repeated refusal fails the run. A
 successful 200 renewal counts as storage. No other HTTP error is retried.
+
+## Job-log diagnostics
+
+Every publication emits `publish-stats` JSON lines to stderr at phase boundaries,
+after batches when at least 15 seconds have elapsed, and on success or exception.
+Phases are preflight, presence, dependencies, roots, summary, plus identity
+requests. Outcomes are stored, existing, renewed; refused counts every non-2xx
+attempt, including recovered 401/503 responses, while retried counts retries
+actually selected. Requests include identity GETs. `bytes_sent` counts application
+body bytes offered per attempt, including retries (not headers/TLS or packet-level
+acknowledged bytes). Presence hits are counted separately from PUT existing
+responses. Response status counts and median/p95/worst request durations are
+reported per phase; duration includes opening the connection through reading and
+closing the response. Identity wall time overlaps its calling phase, so phase
+wall times should not be summed with identity time.
+
+No URLs, hashes, program labels, credentials or response bodies enter statistics.
+Normal errors produce a final failed report. Abrupt process termination/SIGKILL
+cannot promise a final line; phase-start and periodic progress lines preserve the
+last completed observations. Reporting doesn't change publication ordering or
+make a failed object upload eligible for summary publication.

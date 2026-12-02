@@ -49,7 +49,7 @@ class PublishLimitTests(unittest.TestCase):
         self.refuse('256 KiB')
 
     def test_upload_uses_preflight_bytes_even_if_input_store_changes(self):
-        requests=[];response=MagicMock();response.status=201;response.__enter__.return_value=response
+        requests=[];response=MagicMock();response.status=201;response.__enter__.return_value=response;response.read.return_value=b''
         def opened(request,**kwargs):
             if request.get_method() == 'POST':
                 presence=MagicMock();presence.status=200;presence.__enter__.return_value=presence
