@@ -36,7 +36,7 @@ class StatsTests(unittest.TestCase):
                         with self.assertRaises(ValueError):publish(s,store,'https://example.test','secret-token','1')
                     else:publish(s,store,'https://example.test','secret-token','1')
                 text=out.getvalue();self.assertNotIn(leaf,text);self.assertNotIn(root,text);self.assertNotIn('secret-token',text);self.assertNotIn('https:',text)
-                reports=[json.loads(line.split(' ',1)[1]) for line in text.splitlines()]
+                reports=[json.loads(line.split(' ',1)[1]) for line in text.splitlines() if line.startswith("publish-stats ")]
                 final=reports[-1];self.assertEqual(final['event'],'failed' if fail else 'complete')
                 self.assertEqual(final['totals']['retried'],1)
                 self.assertEqual(final['totals']['refused'],2 if fail else 1)
@@ -44,6 +44,7 @@ class StatsTests(unittest.TestCase):
                 if not fail:
                     self.assertEqual([final['totals'][k] for k in ('renewed','existing','stored')],[1,1,1])
                     self.assertEqual(final['totals']['requests'],5)
+                    self.assertIn('1 objects already held, 1 renewed, 0 newly stored;',text)
                 else:self.assertNotIn('summary',final['phases'])
     def test_preflight_failure_still_reports(self):
         out=io.StringIO()

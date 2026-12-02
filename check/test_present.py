@@ -36,7 +36,7 @@ class PresenceTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):fn()
                     self.assertEqual(puts,[])
-                self.assertEqual([len(b) for b in batches],[128,2])
+                self.assertEqual(sorted(len(b) for b in batches),[2,128])
                 self.assertEqual(calls[:2],['POST','POST'])
                 if mode=='warm':self.assertEqual(puts,['/runs/a/b/1'])
                 if mode=='cold':

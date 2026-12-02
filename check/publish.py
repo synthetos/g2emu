@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Copyright (c) 2026 Riley Porter
 """Publish verified view packs and a deterministic run summary; never changes gate verdicts."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 from publish_stats import Stats
 from contextlib import contextmanager
 import time
@@ -80,6 +80,27 @@ def markdown(items, summary=None):
     return '| Result | Viewer |\n|---|---|\n' + ''.join(f'| {escape(label)} | [open]({url}) |\n' for label, url in items)
 
 
+def parallel(items, operation, workers, progress):
+    """Bound in-flight work; stop scheduling on failure and drain before returning."""
+    results=[None]*len(items)
+    errors={}
+    cursor=0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending={}
+        while pending or (cursor<len(items) and not errors):
+            while not errors and cursor<len(items) and len(pending)<workers:
+                pending[pool.submit(operation,items[cursor])]=cursor
+                cursor+=1
+            done,_=wait(pending,return_when=FIRST_COMPLETED)
+            for future in done:
+                index=pending.pop(future)
+                try:results[index]=future.result()
+                except Exception as error:errors[index]=error
+            progress()
+    if errors:raise errors[min(errors)]
+    return results
+
+
 def publish(summary, store, address, token, run_id, *, audience=None, workers=8):
     stats=Stats()
     try:
@@ -87,8 +108,10 @@ def publish(summary, store, address, token, run_id, *, audience=None, workers=8)
     except BaseException:
         if stats.current=='preflight':stats.add('seconds',time.monotonic()-stats.started,'preflight')
         stats.emit('failed')
+        stats.summary(False)
         raise
     stats.emit('complete')
+    stats.summary(True)
     return answer
 
 
@@ -194,8 +217,7 @@ def _publish(summary, store, address, token, run_id, *, audience, workers, stats
         with stats.phase('presence'):
             present = set()
             ordered = sorted({key for key, _, _ in planned})
-            for offset in range(0, len(ordered), 128):
-                batch = ordered[offset:offset+128]
+            def presence(batch):
                 with request('/objects/present',canonical({'sha256':batch}),'application/json','POST') as response:
                     if response.status != 200: raise ValueError('presence check rejected')
                     raw=response.read(16385)
@@ -206,32 +228,23 @@ def _publish(summary, store, address, token, run_id, *, audience, workers, stats
                 found = answer['present']
                 if any(not isinstance(key, str) or key not in batch for key in found) or len(set(found)) != len(found):
                     raise ValueError('presence response is not a unique subset of request')
+                return found
+            batches=[ordered[offset:offset+128] for offset in range(0,len(ordered),128)]
+            for found in parallel(batches,presence,workers,stats.progress):
                 present.update(found)
         stats.add('present_objects',len(present),'presence')
         missing=[item for item in planned if item[0] not in present]
         def upload(item):
             key,path,content_type=item
             put('/o/sha256/'+key,path.read_bytes(),content_type)
-        # Bounded batches limit queued work after failure. Consume in stable order;
-        # the context joins in-flight requests before reporting any failure.
         root_keys=set(roots)
         phases=([item for item in missing if item[0] not in root_keys],
                 [item for item in missing if item[0] in root_keys])
         # Publish every piece and picture before exposing any root index/pack.
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            for name,phase in zip(('dependencies','roots'),phases):
-                with stats.phase(name):
-                    stats.add('objects',len(phase))
-                    for offset in range(0,len(phase),workers):
-                        identity.get()
-                        futures=[pool.submit(upload,item) for item in phase[offset:offset+workers]]
-                        error=None
-                        for future in futures:
-                            try:future.result()
-                            except Exception as failure:
-                                if error is None:error=failure
-                        if error is not None:raise error
-                        stats.progress()
+        for name,phase in zip(('dependencies','roots'),phases):
+            with stats.phase(name):
+                stats.add('objects',len(phase))
+                parallel(phase,upload,workers,stats.progress)
         with stats.phase('summary'):
             put('/runs/'+repo+'/'+run_id, data, 'application/json')
     return links(summary, run_id, base)
@@ -243,7 +256,7 @@ def main():
     parser.add_argument('--store', type=Path, required=True)
     parser.add_argument('--service', default='')
     parser.add_argument('--audience', help='obtain and refresh Actions identity tokens for this audience')
-    parser.add_argument('--workers',type=int,default=8,help='parallel object uploads (1–32)')
+    parser.add_argument('--workers',type=int,default=8,help='parallel presence checks and object uploads (1–32)')
     parser.add_argument('--token-env', default='G2VIEW_ID_TOKEN')
     parser.add_argument('--run-id', default=os.environ.get('GITHUB_RUN_ID', ''))
     args = parser.parse_args()

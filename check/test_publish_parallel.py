@@ -111,3 +111,75 @@ class ParallelTests(unittest.TestCase):
                 future.result(timeout=5)
             self.assertTrue(dependencies|set(roots)<=finished)
             self.assertEqual(requested[-1],'run')
+
+    def test_pool_replaces_finished_work_while_first_request_waits(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        blocked=Event();release=Event();replacement=Event()
+        def operation(n):
+            if n==0:
+                blocked.set()
+                if not release.wait(5):raise RuntimeError('not released')
+            if n==2:replacement.set()
+            return n
+        with ThreadPoolExecutor(max_workers=1) as runner:
+            future=runner.submit(publish.parallel,list(range(5)),operation,2,lambda:None)
+            try:
+                self.assertTrue(blocked.wait(5))
+                self.assertTrue(replacement.wait(5),'pool waited for its slowest request')
+            finally:release.set()
+            self.assertEqual(future.result(timeout=5),list(range(5)))
+
+    def test_parallel_presence_validates_every_response_before_put(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        for invalid in (False,True):
+            with self.subTest(invalid=invalid),tempfile.TemporaryDirectory() as d:
+                store=LocalStore(d)
+                leaves=[store.put(canonical([i])) for i in range(129)]
+                root=store.put(canonical(dict(kind='viewpack-index',schema=1,overview=[dict(sha256=k) for k in leaves],detail=[],lanes=[])))
+                s=dict(schema=1,repository='a/b',profile=dict(dda_hz=1000),programs=[dict(program='a',status='measured',trace=root)])
+                entered=Event();release=Event();lock=Lock();calls=[];puts=[]
+                class Opener:
+                    def open(self,req,timeout):
+                        if req.method=='POST':
+                            with lock:
+                                calls.append(req)
+                                if len(calls)==2:entered.set()
+                            if not release.wait(5):raise RuntimeError('presence not released')
+                            batch=json.loads(req.data)['sha256']
+                            return Reply(json.dumps(dict(present=['bad'] if invalid else batch)).encode())
+                        puts.append(req.full_url);return Reply()
+                with patch.object(publish,'build_opener',return_value=Opener()),ThreadPoolExecutor(max_workers=1) as runner:
+                    future=runner.submit(publish.publish,s,store,'https://example.test','token','1',workers=2)
+                    try:
+                        self.assertTrue(entered.wait(5),'presence checks did not overlap')
+                        self.assertEqual(puts,[])
+                    finally:release.set()
+                    if invalid:
+                        with self.assertRaisesRegex(ValueError,'unique subset'):future.result(timeout=5)
+                        self.assertEqual(puts,[])
+                    else:
+                        future.result(timeout=5)
+                        self.assertEqual(len(puts),1);self.assertIn('/runs/',puts[0])
+
+    def test_failure_stops_scheduling_and_drains_inflight(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        started=Event();observed=Event();release=Event();calls=[]
+        def operation(n):
+            calls.append(n)
+            if n==0:
+                self.assertTrue(started.wait(5))
+                raise ValueError('first request refused')
+            started.set()
+            if not release.wait(5):raise RuntimeError('not released')
+        with ThreadPoolExecutor(max_workers=1) as runner:
+            future=runner.submit(publish.parallel,list(range(10)),operation,2,observed.set)
+            try:
+                self.assertTrue(observed.wait(5))
+                self.assertEqual(sorted(calls),[0,1])
+                self.assertFalse(future.done(),'returned before the in-flight request finished')
+            finally:release.set()
+            with self.assertRaisesRegex(ValueError,'first request refused'):future.result(timeout=5)
+        self.assertEqual(sorted(calls),[0,1])

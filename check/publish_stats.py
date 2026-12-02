@@ -43,3 +43,13 @@ class Stats:
             output=dict(totals=totals,event=event,elapsed_seconds=round(time.monotonic()-self.started,3),phase=self.current,phase_elapsed_seconds=round(time.monotonic()-self.active_since,3),phases=phases)
             self.last=time.monotonic()
         print('publish-stats '+json.dumps(output,sort_keys=True,separators=(',',':')),file=sys.stderr,flush=True)
+
+    def summary(self,success):
+        with self.lock:
+            objects=[self.phases.get(name,{}) for name in ('dependencies','roots')]
+            held=self.phases.get('presence',{}).get('present_objects',0)+sum(e.get('existing',0) for e in objects)
+            renewed=sum(e.get('renewed',0) for e in objects)
+            stored=sum(e.get('stored',0) for e in objects)
+            elapsed=time.monotonic()-self.started
+        verdict='Publication complete' if success else 'Publication failed'
+        print(f'{verdict}: {held} objects already held, {renewed} renewed, {stored} newly stored; {elapsed:.1f} seconds total.',file=sys.stderr,flush=True)
